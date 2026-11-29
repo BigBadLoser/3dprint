@@ -1,0 +1,114 @@
+# Belt tuner
+
+Pluck a belt like a guitar string; the toolhead accelerometer hears it and a
+page on your phone shows the note. Turn the tensioner, pluck again, until
+both belts sit on the same target frequency. Nothing to print or buy: it uses
+the accelerometer already there for input shaping (Beacon, ADXL345, LIS2DW).
+
+Inspired by [Chordata](https://github.com/HydrateFrequently/Chordata); this
+is an independent implementation.
+
+A span of length L, tension T and mass per length m rings at
+`f = (1/2L) sqrt(T/m)`, so two belts plucked on equal spans have equal
+tension when their notes match.
+
+## How a session goes
+
+1. **Park.** Home, then put the toolhead where both belts have the same free
+   span (the Park button moves to `park_position`). Motors must stay on:
+   they are what holds the far end of the belt.
+2. **Quiet** (3 s, hands off). The standstill spectrum is learned, so fan and
+   motor hum can be subtracted from every pluck. Steady lines are listed; a
+   fan humming right at the belt's note is best switched off.
+3. **Tap** the toolhead three times. Its own resonances (the ones input
+   shaping deals with) ring on every pluck too; knowing them keeps them from
+   being read as the belt.
+4. **Tune.** Select a belt, pluck the middle of its span. Each pluck is
+   either measured or rejected with a reason (too quiet, a knock, no clear
+   note). A belt's reading is the median of its last five plucks, with the
+   scatter shown as ±Hz. Three plucks within tolerance of the target on
+   every belt and the page says so.
+
+## Install
+
+On the printer's host:
+
+    cd ~/3dprint && git pull
+    belt_tuner/install.sh
+
+Then add `[belt_tuner]` to `printer.cfg` and `[belt_tuner_web]` to
+`moonraker.conf`, restart Klipper and Moonraker, and open
+`http://<printer>/server/belt_tuner`.
+
+The installer only makes two symlinks (into `klippy/plugins` on Kalico,
+`klippy/extras` on Klipper, and into Moonraker's components) and prints the
+config lines; `install.sh --uninstall` removes them. Klipper's Python needs
+numpy, as input shaping already does.
+
+The page uses Moonraker without a login, so the phone must be a trusted
+client (the usual LAN setup).
+
+## Settings
+
+    [belt_tuner]
+    #accel_chip:          default: the [resonance_tester] chip
+    #target: 110          Hz both belts should reach (also adjustable on the page)
+    #tolerance: 0.5       Hz
+    #band: 50, 250        Hz searched for the belt's note
+    #belts: A, B          names shown on the page
+    #park_position:       x, y[, z]; default is the centre of X and Y
+    #park_speed: 100
+    #span: 0              mm of free belt plucked; with it tension is shown in N
+    #belt_mass: 0.0084    kg/m (GT2 6 mm 0.0084, 9 mm 0.0126)
+    #timeout: 600         s without a pluck before measuring stops
+    #save_path:           folder for raw clips of every pluck (off if unset)
+
+G-code: `BELT_TUNER_START`, `BELT_TUNER_STOP`, `BELT_TUNER_PARK`,
+`BELT_TUNER` (print the readings). `printer.belt_tuner` exposes `active`,
+`phase`, `target` and each belt's Hz to macros.
+
+Safety: it never heats or extrudes, moves only when Park is pressed, refuses
+to start or park during a print, and stops by itself when a print starts,
+on shutdown, or after `timeout`. Note that Klipper's own `[idle_timeout]`
+will switch the motors off under you; the page warns when they are off.
+
+## Without a printer
+
+    python3 belt_tuner/dev_server.py        # http://localhost:8125/server/belt_tuner
+    python3 -m unittest discover -s belt_tuner/tests
+
+The simulator feeds a made-up accelerometer (fan hum, a toolhead resonance,
+belts you can "tighten") through the real analysis, behind the same URLs
+Moonraker serves, with extra buttons to tap, pluck and knock.
+
+## When the readings look wrong
+
+Record what the accelerometer heard and look at how each pluck was judged:
+
+    python3 tools/kdata.py record ~/belts/run1 --stream beacon/dump_accel --duration 60
+    ~/klippy-env/bin/python belt_tuner/replay.py ~/belts/run1 --belts "A,B"
+
+or set `save_path` and replay the clips of a live session
+(`replay.py pluck-*.npz`). Every pluck prints its frequency, strength,
+clarity, ring time and strongest peaks; `--set skip=0.12` and friends try
+other thresholds (names in `belt_dsp.py` `DEFAULTS`).
+
+## Status
+
+The analysis, the plugin and the page are tested against synthetic signals
+and a stand-in printer only. **Not yet run on a real printer.** The earlier
+offline attempt on the K3 (`tools/belt_pluck.py`, see
+`docs/data-inventory.md`) gave plucks scattered 140–300 Hz; the hum
+subtraction, tap step, knock rejection and the f-versus-2f handling here are
+aimed at exactly that, but only real recordings will show whether they are
+enough. The thresholds in `DEFAULTS` are first guesses.
+
+## Files
+
+- `belt_dsp.py`: the analysis and session logic (numpy only)
+- `belt_tuner.py`: Klipper/Kalico plugin: accelerometer in, web endpoints, interlocks
+- `moonraker/belt_tuner_web.py`: serves the page
+- `web/index.html`: the page (single file, no dependencies)
+- `dev_server.py`, `synth.py`: desk simulator
+- `replay.py`: analysis over recordings
+- `tests/`: `test_dsp.py`, `test_plugin.py`

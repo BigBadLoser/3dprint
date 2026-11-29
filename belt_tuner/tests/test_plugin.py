@@ -1,0 +1,243 @@
+"""The Klipper plugin against a stand-in printer: enough of the reactor,
+webhooks, g-code and accelerometer interfaces to run a whole session."""
+import os
+import sys
+import types
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+
+import belt_tuner    # noqa: E402
+import synth         # noqa: E402
+
+
+class Error(Exception):
+    pass
+
+
+class Reactor:
+    NOW, NEVER = 0.0, 9e15
+
+    def __init__(self):
+        self.now = 100.0
+        self.timers = []
+
+    def monotonic(self):
+        return self.now
+
+    def register_timer(self, cb, when):
+        t = [cb, when]
+        self.timers.append(t)
+        return t
+
+    def unregister_timer(self, t):
+        self.timers.remove(t)
+
+    def run(self, seconds, step=0.1, each=None):
+        end = self.now + seconds
+        while self.now < end:
+            self.now += step
+            if each:
+                each(step)
+            for t in list(self.timers):
+                if t in self.timers and t[1] <= self.now:
+                    t[1] = t[0](self.now)
+
+
+class Chip:
+    """Batches of [time, x, y, z] rows, the way Klipper's and Beacon's
+    internal accelerometer clients collect them."""
+    def __init__(self):
+        self.sim = synth.Printer()
+        self.clients = []
+
+    def start_internal_client(self):
+        c = types.SimpleNamespace(msgs=[], is_finished=False)
+        self.clients.append(c)
+        return c
+
+    def produce(self, seconds):
+        t, x = self.sim.read(seconds)
+        rows = [[a, b[0], b[1], b[2]] for a, b in zip(t.tolist(), x.tolist())]
+        self.clients = [c for c in self.clients if not c.is_finished]
+        for c in self.clients:
+            c.msgs.append({"data": rows})
+
+
+class Config:
+    error = Error
+
+    def __init__(self, printer, opts):
+        self.printer, self.opts = printer, opts
+
+    def get_printer(self):
+        return self.printer
+
+    def get(self, k, default=None):
+        return self.opts.get(k, default)
+
+    def getfloat(self, k, default=None, **kw):
+        return float(self.opts.get(k, default))
+
+    def getfloatlist(self, k, default=None, count=None):
+        v = self.opts.get(k)
+        return default if v is None else tuple(float(x) for x in v.split(","))
+
+
+class WebRequest:
+    error = Error
+
+    def __init__(self, params=None):
+        self.params, self.result = params or {}, None
+
+    def get_str(self, k):
+        return self.params[k]
+
+    def get_dict(self, k, default=None):
+        return self.params.get(k, default)
+
+    def send(self, data):
+        self.result = data
+
+
+class Printer:
+    config_error = command_error = Error
+
+    def __init__(self, **opts):
+        self.reactor = Reactor()
+        self.chip = Chip()
+        self.state = "standby"
+        self.homed = "xyz"
+        self.moves = []
+        self.commands, self.endpoints, self.events = {}, {}, {}
+        p = self
+        self.objects = {
+            "gcode": types.SimpleNamespace(
+                register_command=lambda n, f, desc=None: p.commands.__setitem__(n, f),
+                run_script=lambda s: p.commands[s](p.gcmd())),
+            "webhooks": types.SimpleNamespace(
+                register_endpoint=lambda n, f: p.endpoints.__setitem__(n, f)),
+            "print_stats": types.SimpleNamespace(
+                get_status=lambda t: {"state": p.state}),
+            "stepper_enable": types.SimpleNamespace(
+                get_status=lambda t: {"steppers": {"stepper_x": True, "extruder": False}}),
+            "toolhead": types.SimpleNamespace(
+                get_status=lambda t: {"homed_axes": p.homed,
+                                      "axis_minimum": (0, 0, 0), "axis_maximum": (300, 300, 250)},
+                manual_move=lambda pos, speed: p.moves.append((pos, speed)),
+                wait_moves=lambda: None),
+            "resonance_tester": types.SimpleNamespace(accel_chips=[("xy", self.chip)]),
+        }
+        self.said = []
+        self.tuner = belt_tuner.load_config(Config(self, opts))
+        self.events["klippy:connect"]()
+
+    def gcmd(self):
+        return types.SimpleNamespace(respond_info=self.said.append)
+
+    def get_reactor(self):
+        return self.reactor
+
+    def lookup_object(self, name, default=Error):
+        if name in self.objects:
+            return self.objects[name]
+        if default is Error:
+            raise Error(name)
+        return default
+
+    def register_event_handler(self, ev, cb):
+        self.events[ev] = cb
+
+    def web(self, cmd=None, args=None):
+        r = WebRequest({"cmd": cmd, "args": args or {}})
+        self.endpoints["belt_tuner/command" if cmd else "belt_tuner/status"](r)
+        return r.result
+
+    def run(self, seconds):
+        self.reactor.run(seconds, each=self.chip.produce)
+
+
+class TestPlugin(unittest.TestCase):
+    def test_whole_session(self):
+        p = Printer(span="150", belt_mass="0.0126")
+        st = p.web()
+        self.assertFalse(st["active"])
+        self.assertEqual(st["machine"], {"homed": True, "motors": True, "printing": False})
+        self.assertTrue(p.web("start")["active"])
+        p.run(5.0)
+        self.assertEqual(p.web()["phase"], "tap")
+        for _ in range(3):
+            p.chip.sim.tap()
+            p.run(1.0)
+        self.assertEqual(p.web()["phase"], "tune")
+        for name in ("A", "B"):
+            p.web("select", {"belt": name})
+            for _ in range(3):
+                p.chip.sim.pluck(110.0)
+                p.run(1.2)
+        st = p.web()
+        self.assertTrue(st["matched"], st["belts"])
+        self.assertLess(len(p.chip.clients[0].msgs), 3)      # drained as it goes
+        self.assertAlmostEqual(p.tuner.get_status(0)["A"], 110.0, delta=0.4)
+        p.web("stop")
+        self.assertIn("A: 110", p.said[-1])
+        p.chip.produce(0.1)
+        self.assertEqual(p.chip.clients, [])                 # chip released
+        self.assertEqual(p.reactor.timers, [])
+        self.assertTrue(p.web()["belts"][0]["n"])            # readings survive stop
+
+    def test_refuses_during_print(self):
+        p = Printer()
+        p.state = "printing"
+        with self.assertRaises(Error):
+            p.web("start")
+        with self.assertRaises(Error):
+            p.web("park")
+        self.assertEqual(p.moves, [])
+        p.state = "standby"
+        p.web("start")
+        p.run(1.0)
+        p.state = "printing"
+        p.run(0.5)
+        st = p.web()
+        self.assertFalse(st["active"])
+        self.assertIn("print", st["error"])
+
+    def test_park(self):
+        p = Printer()
+        p.web("park")
+        self.assertEqual(p.moves, [([150.0, 150.0, None], 100.0)])
+        p = Printer(park_position="120, 20, 30", park_speed="50")
+        p.web("park")
+        self.assertEqual(p.moves, [([120.0, 20.0, 30.0], 50.0)])
+        p.homed = ""
+        with self.assertRaises(Error):
+            p.web("park")
+
+    def test_timeout_and_dead_accelerometer(self):
+        p = Printer(timeout="30")
+        p.web("start")
+        p.run(35.0)
+        st = p.web()
+        self.assertFalse(st["active"])
+        self.assertIn("without a pluck", st["error"])
+        p.web("start")
+        p.reactor.run(4.0)                                   # no samples at all
+        self.assertIn("no data", p.web()["error"])
+
+    def test_shutdown_stops(self):
+        p = Printer()
+        p.web("start")
+        p.run(1.0)
+        p.events["klippy:shutdown"]()
+        self.assertFalse(p.web()["active"])
+
+    def test_bad_command_is_a_web_error(self):
+        p = Printer()
+        with self.assertRaises(Error):
+            p.web("select", {"belt": "nope"})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,538 @@
+# belt_dsp: turn a live accelerometer stream into belt pluck frequencies.
+#
+# Pure numpy, no Klipper imports, so the same code runs inside Klipper
+# (belt_tuner.py), in the desk simulator (dev_server.py), over recordings
+# (replay.py) and in the tests.
+#
+# A session walks through three phases:
+#
+#   noise  hands off; the standstill spectrum (fans, motor hum) is learned
+#          so steady lines can be divided out of every later measurement
+#   tap    a few taps on the toolhead; their ringing gives the toolhead's
+#          own resonances, which a pluck also excites and which must not be
+#          mistaken for the belt
+#   tune   every pluck is found, judged and measured; accepted plucks go to
+#          the selected belt
+#
+# A plucked span rings at f = (1/2L) sqrt(T/m). The toolhead feels the
+# sideways force at f and the tension ripple at 2f, so the estimator works
+# on the harmonic family and prefers the lowest member that is really there.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import collections
+import math
+
+import numpy as np
+
+PHASES = ("noise", "tap", "tune")
+
+DEFAULTS = {
+    "target": 110.0,        # Hz both belts should reach
+    "tolerance": 0.5,       # Hz, "on target" window
+    "band": (50.0, 250.0),  # Hz searched for the belt's note
+    "belts": ("A", "B"),
+    "window": 0.5,          # s of ringing analysed per pluck
+    "skip": 0.08,           # s ignored after the finger lets go
+    "thresh": 8.0,          # onset = band power this many times the floor
+    "noise_time": 3.0,      # s of hands-off recording
+    "taps": 3,              # taps wanted before tuning
+    "min_snr": 20.0,        # peak power over background for a valid pluck
+    "min_clarity": 0.25,    # share of the ringing that is the note itself
+    "min_ring": 0.04,       # s, shorter ringing is a knock, not a string
+    "span": 0.0,            # mm free span, 0 = no tension estimate
+    "mass": 0.0084,         # kg/m (GT2: 6 mm ~0.0084, 9 mm ~0.0126)
+}
+
+HOP = 0.03          # s, onset detector step
+KEEP = 6.0          # s of samples kept
+TAP_WINDOW = 0.25   # s of ringing analysed per tap
+TAP_SKIP = 0.004
+TAP_WEIGHT = 0.5    # exponent applied to the tap response when whitening
+MAX_PLUCKS = 40     # per belt
+RECENT = 5          # plucks behind the displayed value
+MAX_CLIPS = 120
+
+
+def psd(seg, nfft):
+    """Power spectrum summed over the axes (orientation independent),
+    normalised so different window lengths are comparable."""
+    seg = seg - seg.mean(axis=0)
+    w = np.hanning(len(seg))
+    F = np.fft.rfft(seg * w[:, None], n=nfft, axis=0)
+    return (F.real ** 2 + F.imag ** 2).sum(axis=1) / (w ** 2).sum()
+
+
+def _smooth(v, n):
+    if n < 2:
+        return v
+    k = np.ones(n) / n
+    return np.convolve(v, k, mode="same")
+
+
+class Session:
+    def __init__(self, cfg=None):
+        c = dict(DEFAULTS)
+        c.update(cfg or {})
+        c["band"] = (float(c["band"][0]), float(c["band"][1]))
+        c["belts"] = tuple(c["belts"])
+        self.cfg = c
+        self.active = False
+        self.event_id = 0
+        self._reset_stream()
+        self._reset_results()
+
+    # ----- lifecycle
+
+    def _reset_stream(self):
+        self.rate = None
+        self.locked = False         # block sizes fixed once the rate is known
+        self.buf = np.zeros((0, 3))
+        self.n_end = 0              # samples seen; buf[-1] is sample n_end-1
+        self.t_first = self.t_last = None
+        self.n_timed = 0
+        self.next_block = 0
+        self.energies = collections.deque()
+        self.level_db = 0.0
+        self.pending = None
+        self.refractory = 0
+        self.noise_from = 0
+
+    def _reset_results(self):
+        self.phase = "noise"
+        self.Pn = None              # standstill spectrum
+        self.tap_sum = None
+        self.tap_count = 0
+        self.Hn = None              # normalised tap response
+        self.hum = []
+        self.resonances = []
+        self.belt = self.cfg["belts"][0]
+        self.plucks = {b: [] for b in self.cfg["belts"]}
+        self.last = None
+        self.clips = []
+
+    def start(self):
+        self._reset_stream()
+        self._reset_results()
+        self.active = True
+
+    def stop(self):
+        self.active = False
+        self.pending = None
+
+    # ----- commands from the page
+
+    def command(self, cmd, args=None):
+        args = args or {}
+        if cmd == "phase":
+            ph = str(args.get("phase", ""))
+            if ph not in PHASES:
+                raise ValueError("unknown phase %r" % ph)
+            self._enter(ph)
+        elif cmd == "select":
+            b = str(args.get("belt", ""))
+            if b not in self.plucks:
+                raise ValueError("unknown belt %r" % b)
+            self.belt = b
+        elif cmd == "clear":
+            b = args.get("belt")
+            for name in ([str(b)] if b else list(self.plucks)):
+                if name not in self.plucks:
+                    raise ValueError("unknown belt %r" % name)
+                self.plucks[name] = []
+        elif cmd == "undo":
+            if self.plucks[self.belt]:
+                self.plucks[self.belt].pop()
+        elif cmd == "set":
+            if "target" in args:
+                v = float(args["target"])
+                lo, hi = self.cfg["band"]
+                if not lo <= v <= hi:
+                    raise ValueError("target must be within %g-%g Hz" % (lo, hi))
+                self.cfg["target"] = v
+            if "tolerance" in args:
+                v = float(args["tolerance"])
+                if not 0.05 <= v <= 20:
+                    raise ValueError("tolerance out of range")
+                self.cfg["tolerance"] = v
+        else:
+            raise ValueError("unknown command %r" % cmd)
+
+    def _enter(self, phase):
+        self.phase = phase
+        self.pending = None
+        if phase == "noise":
+            self.Pn = None
+            self.hum = []
+            self.noise_from = self.n_end
+        elif phase == "tap":
+            self.tap_sum = None
+            self.tap_count = 0
+            self.Hn = None
+            self.resonances = []
+
+    # ----- sample input
+
+    def feed(self, t, xyz):
+        """t: sample times (s), xyz: N x 3 accelerations."""
+        if not self.active or len(t) == 0:
+            return
+        t = np.asarray(t, dtype=float)
+        xyz = np.asarray(xyz, dtype=float)
+        if self.t_last is not None and self.rate:
+            gap = t[0] - self.t_last
+            if gap > 20.0 / self.rate or gap < -1.0:
+                # lost samples: block positions no longer mean anything
+                phase = self.phase
+                self._reset_stream()
+                self._enter(phase)
+        if self.t_first is None:
+            self.t_first = t[0]
+        self.t_last = t[-1]
+        self.n_timed += len(t)
+        if self.n_timed > 1 and self.t_last > self.t_first:
+            self.rate = (self.n_timed - 1) / (self.t_last - self.t_first)
+        self.buf = np.concatenate([self.buf, xyz])
+        self.n_end += len(xyz)
+        if not self.locked:
+            if self.n_timed < 400 or self.t_last - self.t_first < 0.4:
+                return
+            self._lock()
+        if len(self.buf) > self.keep:
+            self.buf = self.buf[-self.keep:]
+        self._detect()
+        if self.pending and self.n_end >= self.pending["need"]:
+            ev, self.pending = self.pending, None
+            self._finish_event(ev)
+        if self.phase == "noise":
+            self._collect_noise()
+
+    def _lock(self):
+        r = self.rate
+        self.locked = True
+        self.hop = max(8, int(r * HOP))
+        self.win = int(r * self.cfg["window"])
+        self.nfft = 1 << int(math.ceil(math.log(r / 0.2, 2)))
+        self.keep = int(r * max(KEEP, self.cfg["noise_time"] + 2.0))
+        bf = np.fft.rfftfreq(2 * self.hop, 1.0 / r)
+        lo, hi = self._band()
+        self.block_band = (bf >= lo) & (bf <= hi)
+        self.block_win = np.hanning(2 * self.hop)[:, None]
+        self.energies = collections.deque(maxlen=int(4.0 / HOP))
+        self.next_block = self.n_end // self.hop
+        self.noise_from = self.n_end
+
+    def _band(self):
+        lo, hi = self.cfg["band"]
+        return lo, min(hi, 0.45 * self.rate)
+
+    def _seg(self, a, b):
+        """Samples with absolute index a..b."""
+        off = self.n_end - len(self.buf)
+        return self.buf[max(0, a - off):max(0, b - off)]
+
+    # ----- onset detection
+
+    def _detect(self):
+        hop = self.hop
+        while (self.next_block + 2) * hop <= self.n_end:
+            a = self.next_block * hop
+            self.next_block += 1
+            w = self._seg(a, a + 2 * hop)
+            if len(w) < 2 * hop:
+                continue
+            w = w - w.mean(axis=0)
+            F = np.fft.rfft(w * self.block_win, axis=0)[self.block_band]
+            e = float((F.real ** 2 + F.imag ** 2).sum()) + 1e-30
+            warm = len(self.energies) >= int(1.0 / HOP)
+            floor = float(np.percentile(self.energies, 25)) if self.energies else e
+            self.energies.append(e)
+            self.level_db = 10 * math.log10(e / floor) if floor > 0 else 0.0
+            if (not warm or self.pending or a < self.refractory
+                    or e < self.cfg["thresh"] * floor):
+                continue
+            mag = (w ** 2).sum(axis=1)
+            onset = a + int(np.argmax(mag))
+            if self.phase == "noise":
+                # someone touched the printer: start the quiet stretch again
+                self.noise_from = onset + int(0.6 * self.rate)
+                self.refractory = self.noise_from
+                continue
+            if self.phase == "tap":
+                skip, n = int(TAP_SKIP * self.rate), int(TAP_WINDOW * self.rate)
+            else:
+                skip, n = int(self.cfg["skip"] * self.rate), self.win
+            self.pending = {"onset": onset, "phase": self.phase,
+                            "from": onset + skip, "need": onset + skip + n}
+            self.refractory = onset + skip + n
+
+    def _collect_noise(self):
+        n = int(self.cfg["noise_time"] * self.rate)
+        start = max(self.noise_from, 0)
+        if self.n_end - start < n:
+            return
+        seg = self._seg(self.n_end - n, self.n_end)
+        step = self.win // 2
+        parts = [psd(seg[i:i + self.win], self.nfft)
+                 for i in range(0, len(seg) - self.win + 1, step)]
+        if not parts:
+            return
+        self.Pn = np.mean(parts, axis=0)
+        f = self._freqs()
+        self.hum = self._lines(f, self.Pn)
+        self.phase = "tap" if self.tap_count < self.cfg["taps"] else "tune"
+        if self.phase == "tap":
+            self._enter("tap")
+
+    def noise_progress(self):
+        if self.phase != "noise" or not self.locked:
+            return 0.0
+        n = self.cfg["noise_time"] * self.rate
+        return max(0.0, min(1.0, (self.n_end - self.noise_from) / n))
+
+    def _freqs(self):
+        return np.fft.rfftfreq(self.nfft, 1.0 / self.rate)
+
+    def _lines(self, f, P, factor=8.0, n=4):
+        """Steady lines that stand well clear of the rest of the band."""
+        lo, hi = self._band()
+        sel = np.flatnonzero((f >= lo) & (f <= hi))
+        med = float(np.median(P[sel]))
+        out = []
+        for i in sel[np.argsort(-P[sel])]:
+            if P[i] < factor * med or len(out) == n:
+                break
+            if all(abs(f[i] - g) > 4.0 for g in out):
+                out.append(float(f[i]))
+        return [round(g, 1) for g in sorted(out)]
+
+    # ----- events
+
+    def _finish_event(self, ev):
+        seg = self._seg(ev["from"], ev["need"])
+        if len(seg) < ev["need"] - ev["from"]:
+            return
+        self.event_id += 1
+        if len(self.clips) < MAX_CLIPS:
+            pre = self._seg(ev["onset"] - int(0.1 * self.rate), ev["need"])
+            self.clips.append((ev["phase"], pre.astype(np.float32)))
+        if ev["phase"] == "tap":
+            self._add_tap(seg)
+            return
+        res = self.analyze(seg)
+        res["id"] = self.event_id
+        res["belt"] = self.belt
+        self.last = res
+        if res["ok"]:
+            lst = self.plucks[self.belt]
+            lst.append({"f": res["f"], "snr": res["snr"], "id": self.event_id})
+            del lst[:-MAX_PLUCKS]
+
+    def _add_tap(self, seg):
+        P = psd(seg, self.nfft)
+        self.tap_sum = P if self.tap_sum is None else self.tap_sum + P
+        self.tap_count += 1
+        f = self._freqs()
+        lo, hi = self._band()
+        band = (f >= lo) & (f <= hi)
+        H = self.tap_sum / self.tap_count
+        if self.Pn is not None:
+            H = np.clip(H - self.Pn, 0, None)
+        H = _smooth(H, max(1, int(4.0 / f[1])))
+        med = float(np.median(H[band]))
+        if med > 0:
+            self.Hn = np.clip(H / med, 0.25, 25.0)
+            self.resonances = self._lines(f, H, factor=3.0)
+        self.last = {"id": self.event_id, "ok": True, "kind": "tap",
+                     "note": "tap %d" % self.tap_count}
+        if self.tap_count >= self.cfg["taps"] and self.phase == "tap":
+            self.phase = "tune"
+
+    def analyze(self, seg):
+        """Judge and measure one stretch of ringing."""
+        cfg = self.cfg
+        rate = self.rate
+        f = self._freqs()
+        df = f[1]
+        lo, hi = self._band()
+        P = psd(seg, self.nfft)
+        sel = np.flatnonzero((f >= lo) & (f <= hi))
+        i0, i1 = sel[0], sel[-1] + 1
+        if self.Pn is not None:
+            # steady lines (fans, motor hum) are subtracted, not divided out:
+            # dividing would also flatten a belt note that sits next to one
+            level = float(np.median(self.Pn[i0:i1])) + 1e-30
+            S = np.clip(P - 1.5 * self.Pn, 0, None) / level
+        else:
+            level = float(np.median(P[i0:i1])) + 1e-30
+            S = P / level
+        if self.Hn is not None:
+            S = S / self.Hn ** TAP_WEIGHT
+        A = np.sqrt(S)
+
+        Sb = S[i0:i1]
+        loc = np.flatnonzero((Sb[1:-1] >= Sb[:-2]) & (Sb[1:-1] > Sb[2:])) + 1 + i0
+        res = {"ok": False, "kind": "pluck", "f": None, "snr": 0.0,
+               "clarity": 0.0, "ring": 0.0, "peaks": [],
+               "spec": self._spec(f, S, i0, i1)}
+        if len(loc) == 0:
+            res["note"] = "nothing in the %g-%g Hz band" % (lo, hi)
+            return res
+        loc = loc[np.argsort(-S[loc])]
+        sep = max(1, int(3.0 / df))
+        cands = []
+        for i in loc:
+            if S[i] < 0.05 * S[loc[0]] or len(cands) == 6:
+                break
+            if all(abs(i - j) > sep for j in cands):
+                cands.append(int(i))
+
+        def amp_at(fr):
+            if fr > 0.45 * rate:
+                return 0.0
+            k = int(round(fr / df))
+            w = max(1, int(0.015 * fr / df))
+            return float(A[k - w:k + w + 1].max())
+
+        score = {i: A[i] + 0.5 * amp_at(2 * f[i]) + 0.33 * amp_at(3 * f[i])
+                 for i in cands}
+        best = max(cands, key=score.get)
+        for i in cands:
+            # the fundamental can be the weaker line; take it when it is there
+            if (abs(2 * f[i] - f[best]) < max(2.0, 0.03 * f[best])
+                    and A[i] >= 0.25 * A[best]):
+                best = i
+                break
+
+        def refine(i):
+            a, b, c = np.log(P[i - 1:i + 2] + 1e-30)
+            den = a - 2 * b + c
+            return float(f[i] + (0.5 * (a - c) / den if den else 0.0) * df)
+
+        fb = refine(best)
+        E = S
+        half = max(1, int(4.0 / df))        # Hann main lobe of the window
+        top = min(3 * fb + 10.0, 0.45 * rate)
+        own = 0.0
+        for k in (1, 2, 3):
+            c = int(round(k * fb / df))
+            if k * fb < top:
+                own += float(E[max(i0, c - half):c + half + 1].sum())
+        total = float(E[i0:int(top / df)].sum())
+        m = len(seg) // 2
+        pk = slice(max(1, int(round(fb / df)) - half), int(round(fb / df)) + half + 1)
+        p1 = float(psd(seg[:m], self.nfft)[pk].sum())
+        p2 = float(psd(seg[m:], self.nfft)[pk].sum())
+        if p2 >= p1 or p2 <= 0:
+            ring = 9.99 if p2 > 0 else 0.0
+        else:
+            ring = min(9.99, (len(seg) / rate) / math.log(p1 / p2))
+
+        res.update({
+            "f": round(fb, 2),
+            "snr": round(float(S[best]), 1),
+            "clarity": round(own / total, 2) if total > 0 else 0.0,
+            "ring": round(float(ring), 3),
+            "peaks": [{"f": round(refine(i), 1),
+                       "a": round(float(A[i] / A[cands[0]]), 2)} for i in cands],
+        })
+        if res["snr"] < cfg["min_snr"]:
+            res["note"] = "too quiet, pluck harder"
+        elif res["ring"] < cfg["min_ring"]:
+            res["note"] = "died away at once: a knock, not the belt"
+        elif res["clarity"] < cfg["min_clarity"]:
+            res["note"] = "no clear note: a knock or two things ringing"
+        elif [h for h in self.hum if abs(2 * h - fb) < 8.0]:
+            # the hum would hide this note's fundamental: f or 2f, can't say
+            res["note"] = ("a steady %.0f Hz hum (fan?) hides whether this is"
+                           " %.0f or %.0f Hz; switch it off"
+                           % ([h for h in self.hum if abs(2 * h - fb) < 8.0][0],
+                              fb / 2, fb))
+        else:
+            res["ok"] = True
+            res["note"] = "%.1f Hz" % fb
+            near = [h for h in self.hum if abs(h - fb) < 4.0]
+            if near:
+                # inside the window's main lobe the two cannot be separated
+                res["warn"] = ("a steady %.0f Hz hum (fan?) sits on this note"
+                               " and can pull the reading" % near[0])
+        return res
+
+    def _spec(self, f, S, i0, i1):
+        """Whitened spectrum of the search band for the page: 1 Hz steps,
+        0-100 = -30..0 dB relative to the strongest line."""
+        lo = int(math.floor(f[i0]))
+        n = int(f[i1 - 1]) - lo
+        if n < 2:
+            return None
+        edges = np.searchsorted(f, lo + np.arange(n + 1))
+        top = float(S[i0:i1].max()) + 1e-30
+        v = []
+        for a, b in zip(edges[:-1], edges[1:]):
+            db = 10 * math.log10(float(S[a:max(b, a + 1)].max()) / top + 1e-12)
+            v.append(int(round(max(0.0, min(1.0, 1 + db / 30.0)) * 100)))
+        return {"f0": lo, "df": 1, "v": v}
+
+    # ----- results
+
+    def belt_summary(self, name):
+        cfg = self.cfg
+        pl = self.plucks[name]
+        out = {"name": name, "n": len(pl), "hz": None, "spread": None,
+               "delta": None, "state": "empty", "tension": None,
+               "recent": [p["f"] for p in pl[-8:]]}
+        if not pl:
+            return out
+        fs = np.array([p["f"] for p in pl[-RECENT:]])
+        hz = float(np.median(fs))
+        out["hz"] = round(hz, 2)
+        out["delta"] = round(hz - cfg["target"], 2)
+        if len(fs) > 1:
+            out["spread"] = round(float(fs.max() - fs.min()) / 2, 2)
+        if len(pl) < 3:
+            out["state"] = "few"
+        elif abs(out["delta"]) <= cfg["tolerance"]:
+            out["state"] = "ok"
+        else:
+            out["state"] = "low" if out["delta"] < 0 else "high"
+        if cfg["span"] > 0:
+            L = cfg["span"] / 1000.0
+            out["tension"] = round(4 * cfg["mass"] * L * L * hz * hz, 1)
+        return out
+
+    def status(self):
+        cfg = self.cfg
+        belts = [self.belt_summary(b) for b in cfg["belts"]]
+        return {
+            "active": self.active,
+            "phase": self.phase,
+            "rate": round(self.rate) if self.rate else None,
+            "samples": self.n_end,
+            "level_db": round(self.level_db, 1),
+            "noise_ready": self.Pn is not None,
+            "noise_progress": round(self.noise_progress(), 2),
+            "hum": self.hum,
+            "taps": self.tap_count,
+            "taps_wanted": cfg["taps"],
+            "resonances": self.resonances,
+            "belt": self.belt,
+            "belts": belts,
+            "matched": all(b["state"] == "ok" for b in belts),
+            "last": self.last,
+            "target": cfg["target"],
+            "tolerance": cfg["tolerance"],
+            "band": list(cfg["band"]),
+        }
+
+    def save(self, path):
+        """Raw samples around every event, for looking at offline."""
+        if not self.clips:
+            return False
+        data = {"rate": self.rate, "phases": np.array([p for p, _ in self.clips])}
+        for i, (_, clip) in enumerate(self.clips):
+            data["clip%03d" % i] = clip
+        if self.Pn is not None:
+            data["Pn"] = self.Pn
+        if self.Hn is not None:
+            data["Hn"] = self.Hn
+        np.savez_compressed(path, **data)
+        return True

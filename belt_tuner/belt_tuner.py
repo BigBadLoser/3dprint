@@ -1,0 +1,292 @@
+# belt_tuner: live belt tuning by plucking, heard through the toolhead
+# accelerometer. Klipper / Kalico plugin; the phone page talks to it
+# through Moonraker.
+#
+#   [belt_tuner]
+#   #accel_chip:          default: the [resonance_tester] chip
+#   #target: 110          Hz both belts should reach
+#   #tolerance: 0.5       Hz
+#   #band: 50, 250        Hz searched for the belt's note
+#   #belts: A, B          names shown on the page
+#   #park_position:       x, y[, z] for the Park button (default: bed centre)
+#   #park_speed: 100
+#   #span: 0              mm of free belt plucked; with it tension is shown
+#   #belt_mass: 0.0084    kg/m (GT2 6 mm 0.0084, 9 mm 0.0126)
+#   #timeout: 600         s without a pluck before measuring stops
+#   #save_path:           folder for raw clips of every pluck (off if unset)
+#
+#   BELT_TUNER_START / BELT_TUNER_STOP   measure / stop measuring
+#   BELT_TUNER_PARK                      move to park_position
+#   BELT_TUNER                           print the current readings
+#
+# It never heats or extrudes. It moves only on BELT_TUNER_PARK, and refuses
+# to start or move during a print.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import importlib.util
+import logging
+import os
+import time
+
+import numpy as np
+
+POLL = 0.1
+
+
+def _load_dsp():
+    # belt_dsp.py lives next to the real file (this one is usually a symlink
+    # in klippy/extras or klippy/plugins)
+    here = os.path.dirname(os.path.realpath(__file__))
+    spec = importlib.util.spec_from_file_location(
+        "belt_tuner_dsp", os.path.join(here, "belt_dsp.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class BeltTuner:
+    def __init__(self, config):
+        self.printer = config.get_printer()
+        self.reactor = self.printer.get_reactor()
+        self.gcode = self.printer.lookup_object("gcode")
+        self.chip_name = config.get("accel_chip", None)
+        self.chip = None
+        dsp = _load_dsp()
+        band = config.getfloatlist("band", (50.0, 250.0), count=2)
+        if not 5 <= band[0] < band[1]:
+            raise config.error("belt_tuner: band must be 'low, high' in Hz")
+        belts = [b.strip() for b in config.get("belts", "A, B").split(",")
+                 if b.strip()]
+        if not belts or len(set(belts)) != len(belts):
+            raise config.error("belt_tuner: belts must be distinct names")
+        self.session = dsp.Session({
+            "target": config.getfloat("target", 110.0,
+                                      minval=band[0], maxval=band[1]),
+            "tolerance": config.getfloat("tolerance", 0.5, above=0.0),
+            "band": band,
+            "belts": belts,
+            "span": config.getfloat("span", 0.0, minval=0.0),
+            "mass": config.getfloat("belt_mass", 0.0084, above=0.0),
+        })
+        self.park = config.getfloatlist("park_position", None)
+        if self.park is not None and len(self.park) not in (2, 3):
+            raise config.error("belt_tuner: park_position is x, y[, z]")
+        self.park_speed = config.getfloat("park_speed", 100.0, above=0.0)
+        self.timeout = config.getfloat("timeout", 600.0, minval=30.0)
+        self.save_path = config.get("save_path", None)
+        self.aclient = None
+        self.timer = None
+        self.error = None
+        self.started = self.last_activity = 0.0
+        self.last_event = 0
+
+        self.printer.register_event_handler("klippy:connect", self._connect)
+        for ev in ("klippy:shutdown", "klippy:disconnect"):
+            self.printer.register_event_handler(ev, self._halt)
+        self.gcode.register_command("BELT_TUNER_START", self.cmd_START,
+                                    desc="Start listening for belt plucks")
+        self.gcode.register_command("BELT_TUNER_STOP", self.cmd_STOP,
+                                    desc="Stop listening for belt plucks")
+        self.gcode.register_command("BELT_TUNER_PARK", self.cmd_PARK,
+                                    desc="Move the toolhead to the pluck position")
+        self.gcode.register_command("BELT_TUNER", self.cmd_REPORT,
+                                    desc="Report belt pluck readings")
+        wh = self.printer.lookup_object("webhooks")
+        wh.register_endpoint("belt_tuner/status", self._web_status)
+        wh.register_endpoint("belt_tuner/command", self._web_command)
+
+    def _connect(self):
+        name = self.chip_name
+        if name is None:
+            rt = self.printer.lookup_object("resonance_tester", None)
+            chips = getattr(rt, "accel_chips", None) if rt else None
+            if not chips:
+                raise self.printer.config_error(
+                    "belt_tuner: set accel_chip, or configure [resonance_tester]")
+            self.chip = chips[0][1]
+            return
+        self.chip = self.printer.lookup_object(name.strip(), None)
+        if not hasattr(self.chip, "start_internal_client"):
+            raise self.printer.config_error(
+                "belt_tuner: '%s' is not an accelerometer" % name)
+
+    # ----- interlocks
+
+    def _printing(self):
+        ps = self.printer.lookup_object("print_stats", None)
+        if ps is None:
+            return False
+        return ps.get_status(self.reactor.monotonic())["state"] == "printing"
+
+    def _machine(self, eventtime):
+        th = self.printer.lookup_object("toolhead")
+        homed = th.get_status(eventtime).get("homed_axes", "")
+        se = self.printer.lookup_object("stepper_enable", None)
+        motors = False
+        if se is not None:
+            st = se.get_status(eventtime).get("steppers", {})
+            motors = any(on for n, on in st.items()
+                         if n.startswith(("stepper_x", "stepper_y")))
+        return {"homed": "x" in homed and "y" in homed, "motors": motors,
+                "printing": self._printing()}
+
+    # ----- measuring
+
+    def _start(self):
+        if self.aclient is not None:
+            return
+        if self._printing():
+            raise self.printer.command_error("belt_tuner: not during a print")
+        self.error = None
+        self.aclient = self.chip.start_internal_client()
+        self.session.start()
+        self.started = self.last_activity = self.reactor.monotonic()
+        self.last_event = 0
+        self.timer = self.reactor.register_timer(self._poll, self.reactor.NOW)
+
+    def _stop(self, why=None):
+        if self.aclient is None:
+            return
+        # the chip drops the client (and stops streaming) on its next batch
+        self.aclient.is_finished = True
+        self.aclient = None
+        if self.timer is not None:
+            self.reactor.unregister_timer(self.timer)
+            self.timer = None
+        self.session.stop()
+        self.error = why
+        self._save()
+
+    def _halt(self):
+        try:
+            self._stop()
+        except Exception:
+            logging.exception("belt_tuner: stop on shutdown")
+
+    def _save(self):
+        if not self.save_path:
+            return
+        try:
+            folder = os.path.expanduser(self.save_path)
+            os.makedirs(folder, exist_ok=True)
+            name = time.strftime("pluck-%Y%m%d-%H%M%S.npz")
+            self.session.save(os.path.join(folder, name))
+        except Exception:
+            logging.exception("belt_tuner: saving clips")
+
+    def _poll(self, eventtime):
+        try:
+            return self._poll_inner(eventtime)
+        except Exception:
+            logging.exception("belt_tuner: analysis failed")
+            self._stop("internal error, see klippy.log")
+            return self.reactor.NEVER
+
+    def _poll_inner(self, eventtime):
+        ac = self.aclient
+        if ac is None:
+            return self.reactor.NEVER
+        msgs = list(ac.msgs)
+        del ac.msgs[:len(msgs)]
+        rows = [r for m in msgs for r in m["data"]]
+        if rows:
+            a = np.asarray(rows, dtype=float)
+            self.session.feed(a[:, 0], a[:, 1:4])
+        s = self.session
+        if s.event_id != self.last_event:
+            self.last_event = s.event_id
+            self.last_activity = eventtime
+        if not s.n_end and eventtime - self.started > 3.0:
+            self._stop("no data from the accelerometer")
+        elif self._printing():
+            self._stop("stopped: a print started")
+        elif eventtime - self.last_activity > self.timeout:
+            self._stop("stopped after %d s without a pluck" % self.timeout)
+        if self.aclient is None:
+            return self.reactor.NEVER
+        return eventtime + POLL
+
+    def _park(self):
+        if self._printing():
+            raise self.printer.command_error("belt_tuner: not during a print")
+        th = self.printer.lookup_object("toolhead")
+        now = self.reactor.monotonic()
+        st = th.get_status(now)
+        if "x" not in st["homed_axes"] or "y" not in st["homed_axes"]:
+            raise self.printer.command_error("belt_tuner: home X and Y first")
+        if self.park is not None:
+            pos = list(self.park) + [None] * (3 - len(self.park))
+        else:
+            lo, hi = st["axis_minimum"], st["axis_maximum"]
+            pos = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, None]
+        if pos[2] is not None and "z" not in st["homed_axes"]:
+            raise self.printer.command_error("belt_tuner: home Z first")
+        th.manual_move(pos, self.park_speed)
+        th.wait_moves()
+
+    # ----- g-code
+
+    def cmd_START(self, gcmd):
+        self._start()
+        gcmd.respond_info("belt_tuner: listening. Keep hands off for %d s,"
+                          " then follow the page." % self.session.cfg["noise_time"])
+
+    def cmd_STOP(self, gcmd):
+        self._stop()
+        self.cmd_REPORT(gcmd)
+
+    def cmd_PARK(self, gcmd):
+        self._park()
+
+    def cmd_REPORT(self, gcmd):
+        st = self.session.status()
+        lines = ["belt_tuner: %s, target %.1f Hz"
+                 % ("listening (%s)" % st["phase"] if st["active"] else "stopped",
+                    st["target"])]
+        for b in st["belts"]:
+            if b["hz"] is None:
+                lines.append("  %s: no plucks" % b["name"])
+                continue
+            line = "  %s: %.1f Hz (%+.1f), %d plucks" % (
+                b["name"], b["hz"], b["delta"], b["n"])
+            if b["tension"] is not None:
+                line += ", ~%.0f N" % b["tension"]
+            lines.append(line)
+        gcmd.respond_info("\n".join(lines))
+
+    # ----- web
+
+    def _web_status(self, web_request):
+        st = self.session.status()
+        st["machine"] = self._machine(self.reactor.monotonic())
+        st["error"] = self.error
+        web_request.send(st)
+
+    def _web_command(self, web_request):
+        cmd = web_request.get_str("cmd")
+        args = web_request.get_dict("args", {})
+        try:
+            if cmd in ("start", "stop", "park"):
+                # through the g-code queue, so it waits its turn behind
+                # whatever the printer is doing
+                if cmd != "stop" and self._printing():
+                    raise ValueError("not during a print")
+                self.gcode.run_script("BELT_TUNER_" + cmd.upper())
+            else:
+                self.session.command(cmd, args)
+                self.last_activity = self.reactor.monotonic()
+        except ValueError as e:
+            raise web_request.error(str(e))
+        self._web_status(web_request)
+
+    def get_status(self, eventtime):
+        s = self.session
+        out = {"active": s.active, "phase": s.phase,
+               "target": s.cfg["target"]}
+        for b in s.cfg["belts"]:
+            out[b] = s.belt_summary(b)["hz"]
+        return out
+
+
+def load_config(config):
+    return BeltTuner(config)
