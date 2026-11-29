@@ -2,7 +2,9 @@
 
 Pluck a belt like a guitar string; the toolhead accelerometer hears it and a
 page on your phone shows the note. Turn the tensioner, pluck again, until
-both belts sit on the same target frequency. Nothing to print or buy: it uses
+the belts that must match sit on the same target frequency. Works for a
+CoreXY pair and for a four-belt cross gantry (two X belts, two Y belts, each
+pair with its own target). Nothing to print or buy: it uses
 the accelerometer already there for input shaping (Beacon, ADXL345, LIS2DW).
 
 Inspired by [Chordata](https://github.com/HydrateFrequently/Chordata); this
@@ -10,12 +12,13 @@ is an independent implementation.
 
 A span of length L, tension T and mass per length m rings at
 `f = (1/2L) sqrt(T/m)`, so two belts plucked on equal spans have equal
-tension when their notes match.
+tension when their notes match. Belts on different spans (the X pair and
+the Y pair of a cross gantry) are only comparable within their pair.
 
 ## How a session goes
 
-1. **Park.** Home, then put the toolhead where both belts have the same free
-   span (the Park button moves to `park_position`). Motors must stay on:
+1. **Park.** Home, then put the toolhead where the belts of a pair have the
+   same free span; on a cross gantry that is the centre, which is the default (the Park button moves to `park_position`). Motors must stay on:
    they are what holds the far end of the belt.
 2. **Quiet** (3 s, hands off). The standstill spectrum is learned, so fan and
    motor hum can be subtracted from every pluck. Steady lines are listed; a
@@ -27,7 +30,7 @@ tension when their notes match.
    either measured or rejected with a reason (too quiet, a knock, no clear
    note). A belt's reading is the median of its last five plucks, with the
    scatter shown as ±Hz. Three plucks within tolerance of the target on
-   every belt and the page says so.
+   both belts of a group and the group shows as matched.
 
 ## Install
 
@@ -52,10 +55,12 @@ client (the usual LAN setup).
 
     [belt_tuner]
     #accel_chip:          default: the [resonance_tester] chip
-    #target: 110          Hz both belts should reach (also adjustable on the page)
+    #target: 110          Hz; one value, or one per group ("110, 88").
+    #                     Also adjustable per group on the page
     #tolerance: 0.5       Hz
     #band: 50, 250        Hz searched for the belt's note
-    #belts: A, B          names shown on the page
+    #belts: A, B          names shown on the page; belts that must match
+    #                     each other share a line, see below
     #park_position:       x, y[, z]; default is the centre of X and Y
     #park_speed: 100
     #span: 0              mm of free belt plucked; with it tension is shown in N
@@ -63,9 +68,17 @@ client (the usual LAN setup).
     #timeout: 600         s without a pluck before measuring stops
     #save_path:           folder for raw clips of every pluck (off if unset)
 
+A cross gantry with two belts per axis:
+
+    [belt_tuner]
+    belts:
+        X: X front, X rear
+        Y: Y left, Y right
+    target: 110, 88
+
 G-code: `BELT_TUNER_START`, `BELT_TUNER_STOP`, `BELT_TUNER_PARK`,
 `BELT_TUNER` (print the readings). `printer.belt_tuner` exposes `active`,
-`phase`, `target` and each belt's Hz to macros.
+`phase`, `targets` and `belts` (name to Hz) to macros.
 
 Safety: it never heats or extrudes, moves only when Park is pressed, refuses
 to start or park during a print, and stops by itself when a print starts,
@@ -78,7 +91,7 @@ will switch the motors off under you; the page warns when they are off.
     python3 -m unittest discover -s belt_tuner/tests
 
 The simulator feeds a made-up accelerometer (fan hum, a toolhead resonance,
-belts you can "tighten") through the real analysis, behind the same URLs
+four belts in two pairs you can "tighten") through the real analysis, behind the same URLs
 Moonraker serves, with extra buttons to tap, pluck and knock.
 
 ## When the readings look wrong
@@ -86,7 +99,7 @@ Moonraker serves, with extra buttons to tap, pluck and knock.
 Record what the accelerometer heard and look at how each pluck was judged:
 
     python3 tools/kdata.py record ~/belts/run1 --stream beacon/dump_accel --duration 60
-    ~/klippy-env/bin/python belt_tuner/replay.py ~/belts/run1 --belts "A,B"
+    ~/klippy-env/bin/python belt_tuner/replay.py ~/belts/run1 --belts "X front,X rear,Y left,Y right"
 
 or set `save_path` and replay the clips of a live session
 (`replay.py pluck-*.npz`). Every pluck prints its frequency, strength,

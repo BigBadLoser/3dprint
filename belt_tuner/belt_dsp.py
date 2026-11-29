@@ -27,10 +27,13 @@ import numpy as np
 PHASES = ("noise", "tap", "tune")
 
 DEFAULTS = {
-    "target": 110.0,        # Hz both belts should reach
+    "target": 110.0,        # Hz the belts should reach; a list = one per group
     "tolerance": 0.5,       # Hz, "on target" window
     "band": (50.0, 250.0),  # Hz searched for the belt's note
     "belts": ("A", "B"),
+    "groups": None,         # [(name, [belts])]: belts that must match each
+                            # other, e.g. the two X and the two Y belts of a
+                            # cross gantry. None = all belts are one group
     "window": 0.5,          # s of ringing analysed per pluck
     "skip": 0.08,           # s ignored after the finger lets go
     "thresh": 8.0,          # onset = band power this many times the floor
@@ -74,7 +77,22 @@ class Session:
         c = dict(DEFAULTS)
         c.update(cfg or {})
         c["band"] = (float(c["band"][0]), float(c["band"][1]))
-        c["belts"] = tuple(c["belts"])
+        if c["groups"]:
+            c["groups"] = [(str(n), tuple(b)) for n, b in c["groups"]]
+            c["belts"] = tuple(b for _, bs in c["groups"] for b in bs)
+        else:
+            c["belts"] = tuple(c["belts"])
+            c["groups"] = [("", c["belts"])]
+        if len(set(c["belts"])) != len(c["belts"]) or not all(
+                bs for _, bs in c["groups"]):
+            raise ValueError("belt names must be distinct, groups not empty")
+        t = c["target"]
+        t = list(t) if isinstance(t, (list, tuple)) else [t]
+        if len(t) not in (1, len(c["groups"])):
+            raise ValueError("target: one value, or one per belt group")
+        self.targets = [float(v) for v in t] * (len(c["groups"]) // len(t))
+        self.group_of = {b: i for i, (_, bs) in enumerate(c["groups"])
+                         for b in bs}
         self.cfg = c
         self.active = False
         self.event_id = 0
@@ -148,7 +166,10 @@ class Session:
                 lo, hi = self.cfg["band"]
                 if not lo <= v <= hi:
                     raise ValueError("target must be within %g-%g Hz" % (lo, hi))
-                self.cfg["target"] = v
+                g = int(args.get("group", self.group_of[self.belt]))
+                if not 0 <= g < len(self.targets):
+                    raise ValueError("unknown group %r" % g)
+                self.targets[g] = v
             if "tolerance" in args:
                 v = float(args["tolerance"])
                 if not 0.05 <= v <= 20:
@@ -477,7 +498,9 @@ class Session:
     def belt_summary(self, name):
         cfg = self.cfg
         pl = self.plucks[name]
-        out = {"name": name, "n": len(pl), "hz": None, "spread": None,
+        target = self.targets[self.group_of[name]]
+        out = {"name": name, "group": self.group_of[name], "target": target,
+               "n": len(pl), "hz": None, "spread": None,
                "delta": None, "state": "empty", "tension": None,
                "recent": [p["f"] for p in pl[-8:]]}
         if not pl:
@@ -485,7 +508,7 @@ class Session:
         fs = np.array([p["f"] for p in pl[-RECENT:]])
         hz = float(np.median(fs))
         out["hz"] = round(hz, 2)
-        out["delta"] = round(hz - cfg["target"], 2)
+        out["delta"] = round(hz - target, 2)
         if len(fs) > 1:
             out["spread"] = round(float(fs.max() - fs.min()) / 2, 2)
         if len(pl) < 3:
@@ -502,6 +525,10 @@ class Session:
     def status(self):
         cfg = self.cfg
         belts = [self.belt_summary(b) for b in cfg["belts"]]
+        groups = [{"name": n, "belts": list(bs), "target": self.targets[i],
+                   "matched": all(b["state"] == "ok" for b in belts
+                                  if b["group"] == i)}
+                  for i, (n, bs) in enumerate(cfg["groups"])]
         return {
             "active": self.active,
             "phase": self.phase,
@@ -516,9 +543,11 @@ class Session:
             "resonances": self.resonances,
             "belt": self.belt,
             "belts": belts,
-            "matched": all(b["state"] == "ok" for b in belts),
+            "group": self.group_of[self.belt],
+            "groups": groups,
+            "matched": all(g["matched"] for g in groups),
             "last": self.last,
-            "target": cfg["target"],
+            "target": self.targets[self.group_of[self.belt]],
             "tolerance": cfg["tolerance"],
             "band": list(cfg["band"]),
         }

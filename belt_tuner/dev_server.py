@@ -24,13 +24,16 @@ import belt_dsp                         # noqa: E402
 import synth                            # noqa: E402
 
 
-TRUE = {"A": 104.0, "B": 113.0}
+TRUE = {"X front": 104.0, "X rear": 113.0, "Y left": 82.0, "Y right": 91.0}
+GROUPS = [("X", ["X front", "X rear"]), ("Y", ["Y left", "Y right"])]
 
 
 class Sim:
     def __init__(self):
         self.lock = threading.Lock()
-        self.session = belt_dsp.Session({"span": 150.0, "mass": 0.0126})
+        self.session = belt_dsp.Session(
+            {"groups": GROUPS, "target": [110.0, 88.0],
+             "span": 150.0, "mass": 0.0126})
         self.printer = synth.Printer()
         self.true = dict(TRUE)
         self.homed = True

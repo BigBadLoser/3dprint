@@ -4,10 +4,15 @@
 #
 #   [belt_tuner]
 #   #accel_chip:          default: the [resonance_tester] chip
-#   #target: 110          Hz both belts should reach
+#   #target: 110          Hz the belts should reach; one value, or one
+#                         per group: "target: 110, 88"
 #   #tolerance: 0.5       Hz
 #   #band: 50, 250        Hz searched for the belt's note
-#   #belts: A, B          names shown on the page
+#   #belts: A, B          names shown on the page. Belts that must match
+#                         each other go on one line, one line per group:
+#                             belts:
+#                                 X: X front, X rear
+#                                 Y: Y left, Y right
 #   #park_position:       x, y[, z] for the Park button (default: bed centre)
 #   #park_speed: 100
 #   #span: 0              mm of free belt plucked; with it tension is shown
@@ -55,19 +60,21 @@ class BeltTuner:
         band = config.getfloatlist("band", (50.0, 250.0), count=2)
         if not 5 <= band[0] < band[1]:
             raise config.error("belt_tuner: band must be 'low, high' in Hz")
-        belts = [b.strip() for b in config.get("belts", "A, B").split(",")
-                 if b.strip()]
-        if not belts or len(set(belts)) != len(belts):
-            raise config.error("belt_tuner: belts must be distinct names")
-        self.session = dsp.Session({
-            "target": config.getfloat("target", 110.0,
-                                      minval=band[0], maxval=band[1]),
-            "tolerance": config.getfloat("tolerance", 0.5, above=0.0),
-            "band": band,
-            "belts": belts,
-            "span": config.getfloat("span", 0.0, minval=0.0),
-            "mass": config.getfloat("belt_mass", 0.0084, above=0.0),
-        })
+        groups = []
+        for line in config.get("belts", "A, B").split("\n"):
+            name, sep, rest = line.partition(":")
+            if not sep:
+                name, rest = "", line
+            belts = [b.strip() for b in rest.split(",") if b.strip()]
+            if belts:
+                groups.append((name.strip(), belts))
+        targets = config.getfloatlist("target", (110.0,))
+        if any(not band[0] <= t <= band[1] for t in targets):
+            raise config.error("belt_tuner: target must lie inside band")
+        try:
+            self.session = self._session(dsp, config, band, groups, targets)
+        except ValueError as e:
+            raise config.error("belt_tuner: %s" % e)
         self.park = config.getfloatlist("park_position", None)
         if self.park is not None and len(self.park) not in (2, 3):
             raise config.error("belt_tuner: park_position is x, y[, z]")
@@ -94,6 +101,16 @@ class BeltTuner:
         wh = self.printer.lookup_object("webhooks")
         wh.register_endpoint("belt_tuner/status", self._web_status)
         wh.register_endpoint("belt_tuner/command", self._web_command)
+
+    def _session(self, dsp, config, band, groups, targets):
+        return dsp.Session({
+            "target": list(targets),
+            "tolerance": config.getfloat("tolerance", 0.5, above=0.0),
+            "band": band,
+            "groups": groups,
+            "span": config.getfloat("span", 0.0, minval=0.0),
+            "mass": config.getfloat("belt_mass", 0.0084, above=0.0),
+        })
 
     def _connect(self):
         name = self.chip_name
@@ -240,9 +257,9 @@ class BeltTuner:
 
     def cmd_REPORT(self, gcmd):
         st = self.session.status()
-        lines = ["belt_tuner: %s, target %.1f Hz"
+        lines = ["belt_tuner: %s, target %s Hz"
                  % ("listening (%s)" % st["phase"] if st["active"] else "stopped",
-                    st["target"])]
+                    " / ".join("%.1f" % g["target"] for g in st["groups"]))]
         for b in st["belts"]:
             if b["hz"] is None:
                 lines.append("  %s: no plucks" % b["name"])
@@ -281,11 +298,9 @@ class BeltTuner:
 
     def get_status(self, eventtime):
         s = self.session
-        out = {"active": s.active, "phase": s.phase,
-               "target": s.cfg["target"]}
-        for b in s.cfg["belts"]:
-            out[b] = s.belt_summary(b)["hz"]
-        return out
+        return {"active": s.active, "phase": s.phase,
+                "targets": list(s.targets),
+                "belts": {b: s.belt_summary(b)["hz"] for b in s.cfg["belts"]}}
 
 
 def load_config(config):

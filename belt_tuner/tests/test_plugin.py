@@ -179,13 +179,42 @@ class TestPlugin(unittest.TestCase):
         st = p.web()
         self.assertTrue(st["matched"], st["belts"])
         self.assertLess(len(p.chip.clients[0].msgs), 3)      # drained as it goes
-        self.assertAlmostEqual(p.tuner.get_status(0)["A"], 110.0, delta=0.4)
+        self.assertAlmostEqual(p.tuner.get_status(0)["belts"]["A"], 110.0, delta=0.4)
         p.web("stop")
         self.assertIn("A: 110", p.said[-1])
         p.chip.produce(0.1)
         self.assertEqual(p.chip.clients, [])                 # chip released
         self.assertEqual(p.reactor.timers, [])
         self.assertTrue(p.web()["belts"][0]["n"])            # readings survive stop
+
+    def test_four_belts_in_two_groups(self):
+        p = Printer(belts="\n  X: X front, X rear\n  Y: Y left, Y right",
+                    target="110, 88")
+        st = p.web()
+        self.assertEqual([g["name"] for g in st["groups"]], ["X", "Y"])
+        self.assertEqual([b["target"] for b in st["belts"]], [110, 110, 88, 88])
+        p.web("start")
+        p.run(5.0)
+        p.web("phase", {"phase": "tune"})
+        for name, hz in (("X front", 110.0), ("X rear", 110.2),
+                         ("Y left", 88.1), ("Y right", 91.0)):
+            p.web("select", {"belt": name})
+            for _ in range(3):
+                p.chip.sim.pluck(hz)
+                p.run(1.2)
+        st = p.web()
+        self.assertEqual([g["matched"] for g in st["groups"]], [True, False])
+        self.assertFalse(st["matched"])
+        self.assertEqual(st["belts"][3]["state"], "high")
+        self.assertEqual(st["target"], 88)                  # the selected group's
+        st = p.web("set", {"target": 91})                   # moves Y only
+        self.assertEqual([g["target"] for g in st["groups"]], [110, 91])
+        self.assertEqual(st["belts"][3]["state"], "ok")
+        self.assertIn("110.0 / 91.0", (p.web("stop"), p.said[-1])[1])
+        with self.assertRaises(Error):
+            Printer(belts="A, A")
+        with self.assertRaises(Error):
+            Printer(belts="\n  A, B\n  C, D", target="110, 96, 80")
 
     def test_refuses_during_print(self):
         p = Printer()
