@@ -39,6 +39,17 @@ class TestPhases(unittest.TestCase):
         self.assertAlmostEqual(s.hum[0], 95.0, delta=0.3)
         self.assertTrue(any(abs(r - 132) < 3 for r in s.resonances), s.resonances)
 
+    def test_settle_is_kept_when_touched(self):
+        p = synth.Printer()
+        s = belt_dsp.Session()
+        s.start(settle=5.0)
+        run(p, s, 1.8)
+        p.knock()                                        # early, while fans spin down
+        run(p, s, 5.5)
+        self.assertEqual(s.phase, "noise")               # 5 + 3 s not yet over
+        run(p, s, 1.5)
+        self.assertEqual(s.phase, "tap")
+
     def test_touch_restarts_noise(self):
         p = synth.Printer()
         s = belt_dsp.Session()
@@ -315,6 +326,28 @@ class TestFaint(unittest.TestCase):
         b = s.belt_summary("X1")
         self.assertAlmostEqual(b["hz"], note(22.0, 210.0), delta=1.5)
         self.assertAlmostEqual(b["tension"], 22.0, delta=2.0)
+
+    def test_a_bump_between_plucks_is_not_a_reading(self):
+        p, s = faint()
+        for _ in range(5):
+            p.faint_pluck(101.0)
+            run(p, s, 1.5)
+        n = s.belt_summary("A")["n"]
+        self.assertGreater(n, 0)
+        p.bursts.append((p.n, 8.0, 0.03))                # a touch, no note
+        run(p, s, 1.5)
+        self.assertEqual(s.belt_summary("A")["n"], n, s.last["note"])
+
+    def test_touch_just_before_the_pluck(self):
+        p, s = ready()
+        for _ in range(4):
+            p.bursts.append((p.n, 4.0, 0.02))            # finger meets belt
+            run(p, s, 0.3)
+            p.pluck(110.0)                               # 0.3 s later
+            run(p, s, 1.2)
+        b = s.belt_summary("A")
+        self.assertEqual(b["n"], 4, s.last)
+        self.assertAlmostEqual(b["hz"], 110.0, delta=0.4)
 
     def test_sweep_needs_enough_positions(self):
         fit = belt_dsp.fit_sweep(

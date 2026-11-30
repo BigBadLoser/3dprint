@@ -67,6 +67,7 @@ RECENT = 5          # plucks behind the displayed value
 SAME_POS = 0.5      # mm: plucks this close in position belong together
 STACK = 5           # plucks read together when one alone is too faint
 STACK_MIN = 3
+RESTART = 10.0      # a block this much louder than an event's start restarts it
 HUM_GUARD = 3.0     # Hz either side of a steady line where no note is read
 HUM_BEAT = 10.0     # unless it is this many times the line itself
 TRACK = 0.12        # a belt's next note is looked for this close to its last
@@ -479,15 +480,28 @@ class Session:
             floor = float(np.percentile(self.energies, 25)) if self.energies else e
             self.energies.append(e)
             self.level_db = 10 * math.log10(e / floor) if floor > 0 else 0.0
-            if (not warm or self.pending or a < self.refractory
+            pend = self.pending
+            if pend:
+                # A light touch can set an event off just before the real
+                # pluck. Once the first rise is over, anything far louder
+                # than what started the event is the pluck: start again
+                # from there.
+                if a - pend["onset"] < 3 * hop:
+                    pend["peak"] = max(pend["peak"], e)
+                    continue
+                if e < RESTART * pend["peak"]:
+                    continue
+                self.pending = None
+            elif (not warm or a < self.refractory
                     or e < self.cfg["thresh"] * floor):
                 continue
             mag = (w ** 2).sum(axis=1)
             onset = a + int(np.argmax(mag))
             if self.phase == "noise":
                 # someone touched the printer: start the quiet stretch again
-                self.noise_from = onset + int(0.6 * self.rate)
-                self.refractory = self.noise_from
+                self.noise_from = max(self.noise_from,
+                                      onset + int(0.6 * self.rate))
+                self.refractory = onset + int(0.6 * self.rate)
                 self.say("quiet restarted: %.0f dB over floor"
                          % (10 * math.log10(e / floor)))
                 continue
@@ -495,7 +509,7 @@ class Session:
                 skip, n = int(TAP_SKIP * self.rate), int(TAP_WINDOW * self.rate)
             else:
                 skip, n = int(self.cfg["skip"] * self.rate), self.win
-            self.pending = {"onset": onset, "phase": self.phase,
+            self.pending = {"onset": onset, "phase": self.phase, "peak": e,
                             "from": onset + skip, "need": onset + skip + n}
             self.refractory = onset + skip + n
 
@@ -835,6 +849,11 @@ class Session:
                                round(float(M[i]), 1)) for i in cands]
         if best is None or M[best] < need:
             res["note"] += "; %d plucks together show nothing either" % n
+            return res
+        if S[best] < 1.0:
+            # the earlier plucks have this note, this event does not: it
+            # was a touch or a bump, and adds nothing
+            res["note"] += "; no trace of the %.0f Hz the others show" % f[best]
             return res
         fb = self._refine(f, M, best)
         if [h for h in self.hum if abs(2 * h - fb) < 2 * self._guard()]:
