@@ -24,6 +24,12 @@
 #   #park_speed: 100
 #   #span: 0              mm of free belt plucked; with it tension is shown
 #   #belt_mass: 0.0084    kg/m (GT2 6 mm 0.0084, 9 mm 0.0126)
+#   #min_snr: 20          the pluck judge: a pluck counts when its note is
+#   #min_clarity: 0.25    this far above the background, makes up this share
+#   #min_ring: 0.04       of the ringing, and rings at least this long (s).
+#   #skip: 0.08           s ignored after the finger lets go, then
+#   #window: 0.5          s of ringing analysed
+#   #onset_threshold: 8   how far above the standstill level an event starts
 #   #timeout: 600         s without a pluck before measuring stops
 #   #save_path:           folder for raw clips of every pluck (off if unset)
 #
@@ -135,6 +141,7 @@ class BeltTuner:
         wh.register_endpoint("belt_tuner/command", self._web_command)
 
     def _session(self, dsp, config, band, groups, targets):
+        D = dsp.DEFAULTS
         return dsp.Session({
             "target": list(targets),
             "tolerance": config.getfloat("tolerance", 0.5, above=0.0),
@@ -142,6 +149,15 @@ class BeltTuner:
             "groups": groups,
             "span": config.getfloat("span", 0.0, minval=0.0),
             "mass": config.getfloat("belt_mass", 0.0084, above=0.0),
+            # the pluck judge; defaults live in belt_dsp.py
+            "min_snr": config.getfloat("min_snr", D["min_snr"], above=0.0),
+            "min_clarity": config.getfloat("min_clarity", D["min_clarity"],
+                                           minval=0.0, maxval=1.0),
+            "min_ring": config.getfloat("min_ring", D["min_ring"], minval=0.0),
+            "skip": config.getfloat("skip", D["skip"], minval=0.0, maxval=0.5),
+            "window": config.getfloat("window", D["window"],
+                                      minval=0.2, maxval=2.0),
+            "thresh": config.getfloat("onset_threshold", D["thresh"], above=1.0),
         })
 
     def _connect(self):

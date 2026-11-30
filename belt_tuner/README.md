@@ -100,6 +100,12 @@ client (the usual LAN setup).
     #park_speed: 100
     #span: 0              mm of free belt plucked; with it tension is shown in N
     #belt_mass: 0.0084    kg/m (GT2 6 mm 0.0084, 9 mm 0.0126)
+    #min_snr: 20          the pluck judge: how far the note must stand above
+    #min_clarity: 0.25    the background, what share of the ringing it must
+    #min_ring: 0.04       be, and how long (s) it must ring
+    #skip: 0.08           s ignored after the finger lets go
+    #window: 0.5          s of ringing analysed
+    #onset_threshold: 8   how far above standstill an event starts
     #timeout: 600         s without a pluck before measuring stops
     #save_path:           folder for raw clips of every pluck (off if unset)
 

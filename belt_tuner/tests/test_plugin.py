@@ -323,6 +323,12 @@ class TestPlugin(unittest.TestCase):
         with self.assertRaises(Error):
             p.web("start")
 
+    def test_judge_settings_from_config(self):
+        p = Printer(min_snr="5", skip="0.12", onset_threshold="4")
+        c = p.tuner.session.cfg
+        self.assertEqual((c["min_snr"], c["skip"], c["thresh"]), (5.0, 0.12, 4.0))
+        self.assertEqual(c["min_ring"], 0.04)
+
     def test_shutdown_stops(self):
         p = Printer()
         p.web("start")
