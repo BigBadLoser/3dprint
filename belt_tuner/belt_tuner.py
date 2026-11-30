@@ -15,7 +15,8 @@
 #                                 Y: Y left, Y right
 #   #sweep_axes:          per group, the axis that changes those belts' free
 #                         span: "x, y". Default: the group's name if it
-#                         starts with X or Y, else none (no span sweep)
+#                         starts with X or Y; y for the single group of a
+#                         CoreXY; else none (no span sweep)
 #   #sweep_positions: 0.3, 0.5, 0.7
 #                         where along that axis the sweep plucks, as
 #                         fractions of its travel
@@ -78,8 +79,13 @@ class BeltTuner:
                 groups.append((name.strip(), belts))
         axes = config.get("sweep_axes", None)
         if axes is None:
+            # a group named after an axis sweeps that axis; the one pair of
+            # a CoreXY sweeps Y (its front spans run along Y)
+            kin = config.getsection("printer").get("kinematics", "")
             axes = [n[:1].lower() if n[:1].lower() in ("x", "y") else None
                     for n, _ in groups]
+            if axes == [None] and "corexy" in kin:
+                axes = ["y"]
         else:
             axes = [a.strip().lower() or None for a in axes.split(",")]
             if len(axes) != len(groups) or any(

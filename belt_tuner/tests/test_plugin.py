@@ -74,6 +74,9 @@ class Config:
     def get_printer(self):
         return self.printer
 
+    def getsection(self, name):
+        return Config(self.printer, {"kinematics": self.opts.get("kinematics", "cartesian")})
+
     def get(self, k, default=None):
         return self.opts.get(k, default)
 
@@ -247,6 +250,22 @@ class TestPlugin(unittest.TestCase):
             p.web("move", {"pos": 100.0})
         self.assertEqual(len(p.moves), 1)
         self.assertEqual(Printer().web()["sweep_positions"], [None])
+
+    def test_corexy_defaults(self):
+        # nothing configured but [belt_tuner]: belts A and B, swept along Y
+        p = Printer(kinematics="corexy")
+        st = p.web()
+        self.assertEqual([b["name"] for b in st["belts"]], ["A", "B"])
+        self.assertEqual([g["axis"] for g in st["groups"]], ["y"])
+        p.web("start")
+        p.web("sweep")
+        p.web("move", {"pos": 90.0})
+        self.assertEqual(p.moves, [([None, 90.0, None], 100.0)])
+        # explicit settings win over the kinematics
+        p = Printer(kinematics="corexy", sweep_axes="x")
+        self.assertEqual(p.web()["groups"][0]["axis"], "x")
+        p = Printer(kinematics="corexy", belts="Upper, Lower", sweep_axes="")
+        self.assertEqual(p.web()["groups"][0]["axis"], None)
         with self.assertRaises(Error):
             Printer().web("move", {"pos": 100.0})
 

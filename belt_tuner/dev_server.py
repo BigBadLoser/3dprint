@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Desk simulator: the belt tuner page and analysis without a printer.
 
-    python3 belt_tuner/dev_server.py [--port 8125]
+    python3 belt_tuner/dev_server.py [--printer k3|trident] [--port 8125]
     open http://localhost:8125/server/belt_tuner
 
 A made-up accelerometer (synth.py) feeds the real analysis (belt_dsp.py)
@@ -25,23 +25,37 @@ import synth                            # noqa: E402
 
 
 # Each simulated belt has a tension (N) and a free span that grows with
-# its axis: span = position + OFFSET mm. Its note follows from both.
-TRUE = {"X front": 19.7, "X rear": 23.2, "Y left": 12.56, "Y right": 15.12}
-OFFSET = {"X front": 40.0, "X rear": 40.0, "Y left": 55.0, "Y right": 55.0}
-MASS = 0.0126
+# its axis: span = position + offset mm. Its note follows from both.
+PRINTERS = {
+    # cross gantry, one belt per side, opposite belts carry one rail
+    "k3": {
+        "groups": [("X", ["X front", "X rear"]), ("Y", ["Y left", "Y right"])],
+        "axes": ["x", "y"], "target": [110.0, 80.0], "mass": 0.0126,
+        "tension": {"X front": 19.7, "X rear": 23.2,
+                    "Y left": 12.56, "Y right": 15.12},
+        "offset": {"X front": 40.0, "X rear": 40.0,
+                   "Y left": 55.0, "Y right": 55.0},
+    },
+    # CoreXY: two belts, plucked on the front spans that run along Y
+    "trident": {
+        "groups": [("", ["A", "B"])],
+        "axes": ["y"], "target": [110.0], "mass": 0.0084,
+        "tension": {"A": 10.7, "B": 12.6},
+        "offset": {"A": 25.0, "B": 25.0},
+    },
+}
 TRAVEL = 300.0
-GROUPS = [("X", ["X front", "X rear"]), ("Y", ["Y left", "Y right"])]
 
 
 class Sim:
-    def __init__(self):
+    def __init__(self, kind="k3"):
         self.lock = threading.Lock()
+        self.kind = PRINTERS[kind]
         self.session = belt_dsp.Session(
-            {"groups": GROUPS, "target": [110.0, 80.0],
-             "axes": ["x", "y"], "mass": MASS})
+            {k: self.kind[k] for k in ("groups", "axes", "target", "mass")})
         self.session.position = {"x": TRAVEL / 2, "y": TRAVEL / 2}
         self.printer = synth.Printer()
-        self.true = dict(TRUE)
+        self.true = dict(self.kind["tension"])
         self.homed = True
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -62,20 +76,20 @@ class Sim:
                          "printing": False}
         st["error"] = None
         st["sweep_positions"] = [[round(f * TRAVEL, 1) for f in (0.3, 0.5, 0.7)]
-                                 for _ in GROUPS]
+                                 for _ in self.kind["groups"]]
         st["dev"] = {"true": {b: round(self.note(b), 1) for b in self.true}}
         return st
 
     def note(self, belt):
         s = self.session
-        span = (s.pos(belt) + OFFSET[belt]) / 1000.0
-        return (self.true[belt] / MASS) ** 0.5 / (2 * span)
+        span = (s.pos(belt) + self.kind["offset"][belt]) / 1000.0
+        return (self.true[belt] / self.kind["mass"]) ** 0.5 / (2 * span)
 
     def command(self, cmd, args):
         s = self.session
         if cmd == "start":
             self.printer = synth.Printer(seed=int(time.time()))
-            self.true = dict(TRUE)
+            self.true = dict(self.kind["tension"])
             s.start()
         elif cmd == "stop":
             s.stop()
@@ -145,8 +159,10 @@ def main():
                                  formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--port", type=int, default=8125)
     ap.add_argument("--bind", default="127.0.0.1")
+    ap.add_argument("--printer", choices=sorted(PRINTERS), default="k3",
+                    help="belt layout to simulate")
     a = ap.parse_args()
-    Handler.sim = Sim()
+    Handler.sim = Sim(a.printer)
     srv = ThreadingHTTPServer((a.bind, a.port), Handler)
     print("belt tuner simulator: http://%s:%d/server/belt_tuner" % (a.bind, a.port))
     srv.serve_forever()

@@ -2,9 +2,9 @@
 
 Pluck a belt like a guitar string; the toolhead accelerometer hears it and a
 page on your phone shows the note. Turn the tensioner, pluck again, until
-the belts that must match sit on the same target frequency. Works for a
-CoreXY pair and for a four-belt cross gantry (two X belts, two Y belts, each
-pair with its own target). Nothing to print or buy: it uses
+the belts that must match sit on the same target frequency. The belt layout
+is configuration, not code: a CoreXY pair works out of the box, a four-belt
+cross gantry takes three lines (see Printer layouts). Nothing to print or buy: it uses
 the accelerometer already there for input shaping (Beacon, ADXL345, LIS2DW).
 
 Inspired by [Chordata](https://github.com/HydrateFrequently/Chordata); this
@@ -18,7 +18,8 @@ the Y pair of a cross gantry) are only comparable within their pair.
 ## How a session goes
 
 1. **Park.** Home, then put the toolhead where the belts of a pair have the
-   same free span; on a cross gantry that is the centre, which is the default (the Park button moves to `park_position`). Motors must stay on:
+   same free span; the default is the centre of X and Y, set `park_position`
+   for your usual pluck spot (the Park button moves to `park_position`). Motors must stay on:
    they are what holds the far end of the belt.
 2. **Quiet** (3 s, hands off). The standstill spectrum is learned, so fan and
    motor hum can be subtracted from every pluck. Steady lines are listed; a
@@ -34,10 +35,10 @@ the Y pair of a cross gantry) are only comparable within their pair.
 
 ## Span sweep: is it the belt, and how tight is it
 
-The note depends on the free span, and the span follows the axis the belt
-drives. On the K3 (cross gantry, one belt along each side of the frame, the
-two opposite belts carrying one cross rail) the left and right belts change
-span with Y and the front and rear belts with X. The tuner uses that:
+The note depends on the free span, and on most printers the span follows an
+axis: the front spans of a CoreXY grow with Y, and each side belt of a cross
+gantry grows with the axis it drives. Where the tuner knows that axis for a
+group of belts (see Printer layouts), it uses it:
 
 1. Select a belt and press **Measure span**.
 2. Press each position button (the printer moves that one axis) and pluck
@@ -92,7 +93,8 @@ client (the usual LAN setup).
     #belts: A, B          names shown on the page; belts that must match
     #                     each other share a line, see below
     #sweep_axes:          per group, the axis that changes the span ("x, y");
-    #                     default: taken from group names starting X or Y
+    #                     default: from group names starting X or Y, or y
+    #                     for the single group of a CoreXY
     #sweep_positions: 0.3, 0.5, 0.7     fractions of that axis' travel
     #park_position:       x, y[, z]; default is the centre of X and Y
     #park_speed: 100
@@ -101,13 +103,37 @@ client (the usual LAN setup).
     #timeout: 600         s without a pluck before measuring stops
     #save_path:           folder for raw clips of every pluck (off if unset)
 
-A cross gantry with one belt per side, opposite belts forming a pair:
+## Printer layouts
+
+Nothing in the tuner knows a particular printer. A layout is three things:
+which belts there are, which of them must match each other (a group, one
+line of `belts:`), and which axis changes a group's free span (`sweep_axes`,
+needed only for the span sweep).
+
+**CoreXY (Trident, V2.4, ...).** Two belts, one pair, plucked on the front
+spans that run along Y. This is what a bare `[belt_tuner]` gives on
+`kinematics: corexy`, so nothing more is needed. Written out it is:
+
+    [belt_tuner]
+    belts: A, B
+    sweep_axes: y
+    park_position: 150, 120     # wherever your usual pluck spot is
+
+**Cross gantry (Annex K3).** One belt along each side of the frame; the two
+opposite belts carry one cross rail and form a pair. A group named after an
+axis sweeps that axis, so `sweep_axes` can be left out:
 
     [belt_tuner]
     belts:
         X: X front, X rear
         Y: Y left, Y right
     target: 110, 88
+
+**Anything else.** List the belts; put belts that should match on one line.
+If the plucked span does not change with X or Y (a bed-slinger's Y belt
+under the bed, a Z belt), leave `sweep_axes` empty for that group: tuning
+by note still works, only the sweep and the ruler-free tension are off (set
+`span` to get tension from a measured length instead).
 
 G-code: `BELT_TUNER_START`, `BELT_TUNER_STOP`, `BELT_TUNER_PARK`,
 `BELT_TUNER_MOVE AXIS=Y POS=120`,
@@ -122,11 +148,12 @@ will switch the motors off under you; the page warns when they are off.
 
 ## Without a printer
 
-    python3 belt_tuner/dev_server.py        # http://localhost:8125/server/belt_tuner
+    python3 belt_tuner/dev_server.py --printer k3        # or trident
+    # then open http://localhost:8125/server/belt_tuner
     python3 -m unittest discover -s belt_tuner/tests
 
 The simulator feeds a made-up accelerometer (fan hum, a toolhead resonance,
-four belts in two pairs you can "tighten") through the real analysis, behind the same URLs
+belts you can "tighten", laid out as the K3's four or a Trident's two) through the real analysis, behind the same URLs
 Moonraker serves, with extra buttons to tap, pluck and knock.
 
 ## When the readings look wrong
