@@ -1,0 +1,137 @@
+# Trident: firmware with Katapult and CAN
+
+Layout:
+
+```
+Pi ──USB── Octopus Pro                 (Z, bed, etc.)
+Pi ──USB── PITB (USB-to-CAN bridge) ──CAN 1 Mbit/s── EBB SB2209/2240 (toolhead)
+```
+
+Katapult goes on the **EBB** (on the toolhead, so flashing it without
+touching it matters most) and optionally on the **PITB**. The Octopus keeps
+its stock BTT bootloader (SD-card or USB flashing).
+
+Exact menu wording can differ slightly between Katapult/Kalico versions; the
+values are what matters.
+
+## Prep on the Pi
+
+```bash
+sudo apt install -y dfu-util
+cd ~ && git clone https://github.com/Arksine/katapult
+```
+
+CAN interface: see the Pi setup (`/etc/systemd/network/25-can.network`
+with `BitRate=1M`, udev rule `tx_queue_len` 128). `can0` appears once the
+PITB runs the bridge firmware.
+
+## 1. PITB (RP2040): USB-to-CAN bridge
+
+Optional Katapult first (lets you reflash later without the BOOT button):
+
+```bash
+cd ~/katapult && make menuconfig
+```
+- Micro-controller: Raspberry Pi RP2040
+- Flash chip: W25Q080 with CLKDIV 2
+- Application start offset: 16KiB
+- Communication interface: USB
+- Support bootloader entry on rapid double click of reset: yes
+
+`make`, then hold BOOT while plugging the PITB in and run
+`make flash FLASH_DEVICE=2e8a:0003`.
+
+Klipper (Kalico) for the PITB:
+
+```bash
+cd ~/klipper && make menuconfig
+```
+- Micro-controller: Raspberry Pi RP2040
+- Bootloader offset: 16KiB bootloader (No bootloader if you skipped Katapult)
+- Communication interface: USB to CAN bus bridge
+- CAN bus interface: RX gpio14, TX gpio13 (FYSETC README: CAN TX GPIO13, RX GPIO14)
+- CAN bus speed: 1000000
+
+`make clean && make`, then:
+- with Katapult: `python3 ~/katapult/scripts/flashtool.py -d /dev/serial/by-id/usb-katapult_rp2040_*`
+- without: hold BOOT, plug in, `make flash FLASH_DEVICE=2e8a:0003`
+
+Check: `ip -details link show can0` shows the interface UP at 1000000.
+
+CAN termination: the PITB is now one end of the bus. No 120 Ω resistor was
+found on the PITB schematic: fit one across CAN-H/CAN-L at J22 (or the unused
+J2 CAN pins) and turn on the EBB's 120R jumper. CAN-H to CAN-L with power off:
+~60 Ω.
+
+## 2. EBB SB2209/2240 CAN (STM32G0B1): Katapult over DFU, Klipper over CAN
+
+BTT's sample config: "STM32G0B1 with 8 MHz crystal ... CAN bus (on PB0/PB1)".
+
+Katapult:
+
+```bash
+cd ~/katapult && make menuconfig
+```
+- Micro-controller: STM32, processor STM32G0B1
+- Build Katapult deployment application: Do not build
+- Clock reference: 8 MHz crystal
+- Communication interface: CAN bus (on PB0/PB1)
+- Application start offset: 8KiB
+- CAN bus speed: 1000000
+- Support bootloader entry on rapid double click of reset: yes
+
+`make`. Connect the EBB to the Pi by USB-C, enter DFU (hold BOOT, tap RESET),
+check `lsusb` shows `0483:df11`, then:
+
+```bash
+sudo dfu-util -a 0 -d 0483:df11 --dfuse-address 0x08000000:force:mass-erase:leave -D ~/katapult/out/katapult.bin
+```
+
+Unplug USB, connect the toolhead CAN cable. Find it on the bus:
+
+```bash
+python3 ~/katapult/scripts/flashtool.py -i can0 -q
+```
+(lists the EBB as an application "Katapult" UUID)
+
+Klipper (Kalico) for the EBB:
+
+```bash
+cd ~/klipper && make menuconfig
+```
+- Micro-controller: STM32, processor STM32G0B1
+- Bootloader offset: 8KiB bootloader
+- Clock reference: 8 MHz crystal
+- Communication interface: CAN bus (on PB0/PB1)
+- CAN bus speed: 1000000
+
+```bash
+make clean && make
+python3 ~/katapult/scripts/flashtool.py -i can0 -u <EBB_UUID> -f ~/klipper/out/klipper.bin
+```
+
+Future updates: same `make` with the EBB config, then the same flashtool
+line; Klipper's firmware jumps into Katapult on request, no buttons.
+
+## 3. Octopus Pro: Klipper over USB
+
+STM32F446 or STM32H723 depending on the board revision (check the chip).
+Keep BTT's bootloader: offset 32KiB (F446) or 128KiB (H723), 12 MHz crystal
+(F446) / 25 MHz (H723), communication USB. Flash with `firmware.bin` on the SD
+card, or `make flash FLASH_DEVICE=/dev/serial/by-id/...` once Klipper runs.
+
+## printer.cfg
+
+```
+[mcu]                 # Octopus
+serial: /dev/serial/by-id/usb-Klipper_...
+
+[mcu PITB]
+canbus_uuid: <from canbus_query.py / flashtool -q>
+
+[mcu EBB]
+canbus_uuid: <...>
+```
+
+`~/klippy-env/bin/python ~/klipper/scripts/canbus_query.py can0` lists the
+Klipper UUIDs (PITB and EBB) once both run Klipper.
