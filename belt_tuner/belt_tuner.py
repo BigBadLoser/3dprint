@@ -139,6 +139,13 @@ class BeltTuner:
         wh = self.printer.lookup_object("webhooks")
         wh.register_endpoint("belt_tuner/status", self._web_status)
         wh.register_endpoint("belt_tuner/command", self._web_command)
+        wh.register_endpoint("belt_tuner/log", self._web_log)
+        # next to klippy.log, so Mainsail/Fluidd list it for download
+        klog = self.printer.get_start_args().get("log_file")
+        self.log_file = (os.path.join(os.path.dirname(klog), "belt_tuner.log")
+                         if klog else None)
+        self.log_written = 0
+        self.kinematics = config.getsection("printer").get("kinematics", "?")
 
     def _session(self, dsp, config, band, groups, targets):
         D = dsp.DEFAULTS
@@ -233,6 +240,11 @@ class BeltTuner:
             self._find_chip()
         self.aclient = self.chip.start_internal_client()
         self.session.start()
+        self.log_written = 0
+        self.session.say("%s, kinematics %s, chip %s" % (
+            time.strftime("%Y-%m-%d %H:%M:%S"), self.kinematics,
+            self.chip_name or getattr(self.chip, "name", None)
+            or type(self.chip).__name__))
         self.started = self.last_activity = self.reactor.monotonic()
         self.last_event = 0
         self.timer = self.reactor.register_timer(self._poll, self.reactor.NOW)
@@ -248,6 +260,8 @@ class BeltTuner:
             self.timer = None
         self.session.stop()
         self.error = why
+        if why:
+            self.session.say("stopped: %s" % why)
         self._save()
 
     def _halt(self):
@@ -256,7 +270,24 @@ class BeltTuner:
         except Exception:
             logging.exception("belt_tuner: stop on shutdown")
 
+    def _flush_log(self):
+        lines = self.session.log[self.log_written:]
+        if not lines or not self.log_file:
+            return
+        try:
+            fresh = self.log_written == 0
+            if fresh and os.path.exists(self.log_file) \
+                    and os.path.getsize(self.log_file) > 2000000:
+                os.replace(self.log_file, self.log_file + ".1")
+            with open(self.log_file, "a") as f:
+                f.write(("\n" if fresh else "") + "\n".join(lines) + "\n")
+            self.log_written += len(lines)
+        except OSError:
+            logging.exception("belt_tuner: writing %s", self.log_file)
+            self.log_file = None
+
     def _save(self):
+        self._flush_log()
         if not self.save_path:
             return
         try:
@@ -287,6 +318,7 @@ class BeltTuner:
             a = np.asarray(rows, dtype=float)
             self.session.feed(a[:, 0], a[:, 1:4])
         s = self.session
+        self._flush_log()
         if s.event_id != self.last_event:
             self.last_event = s.event_id
             self.last_activity = eventtime
@@ -382,6 +414,10 @@ class BeltTuner:
         st["sweep_positions"] = self._sweep_positions(now)
         st["error"] = self.error
         web_request.send(st)
+
+    def _web_log(self, web_request):
+        web_request.send({"log": "\n".join(self.session.log),
+                          "file": self.log_file})
 
     def _web_command(self, web_request):
         cmd = web_request.get_str("cmd")

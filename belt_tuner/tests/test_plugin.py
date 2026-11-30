@@ -2,6 +2,7 @@
 webhooks, g-code and accelerometer interfaces to run a whole session."""
 import os
 import sys
+import tempfile
 import types
 import unittest
 
@@ -109,6 +110,7 @@ class Printer:
 
     def __init__(self, **opts):
         self.reactor = Reactor()
+        self.logdir = tempfile.mkdtemp()
         self.chip = Chip()
         self.state = "standby"
         self.homed = "xyz"
@@ -153,6 +155,9 @@ class Printer:
     def script(self, s):
         words = s.split()
         self.commands[words[0]](self.gcmd(dict(w.split("=") for w in words[1:])))
+
+    def get_start_args(self):
+        return {"log_file": os.path.join(self.logdir, "klippy.log")}
 
     def get_reactor(self):
         return self.reactor
@@ -328,6 +333,33 @@ class TestPlugin(unittest.TestCase):
         c = p.tuner.session.cfg
         self.assertEqual((c["min_snr"], c["skip"], c["thresh"]), (5.0, 0.12, 4.0))
         self.assertEqual(c["min_ring"], 0.04)
+
+    def test_log_tells_the_story(self):
+        p = Printer(belts="\n  X: X front, X rear\n  Y: Y left, Y right")
+        p.web("start")
+        p.run(5.0)
+        p.web("phase", {"phase": "tune"})
+        p.chip.sim.pluck(110.0)
+        p.run(1.2)
+        p.chip.sim.knock()
+        p.run(1.2)
+        r = WebRequest()
+        p.endpoints["belt_tuner/log"](r)
+        log = r.result["log"]
+        for want in ("belt_tuner log v1", "kinematics cartesian",
+                     "X[X front, X rear] axis=x", "min_snr=20", "accelerometer 3200",
+                     "quiet done", "quiet spec f0=50", "pluck #1 belt=X front pos=150.0 OK",
+                     "REJECTED", "  level ", "  spec f0=50", " | raw "):
+            self.assertIn(want, log)
+        p.web("stop")
+        text = open(r.result["file"]).read()
+        self.assertIn("pluck #1", text)
+        self.assertIn("stop. X front", text)
+        self.assertEqual(text.count("belt_tuner log v1"), 1)
+        p.web("start")                              # a second session appends
+        p.run(0.5)
+        p.web("stop")
+        self.assertEqual(open(r.result["file"]).read().count("belt_tuner log v1"), 2)
 
     def test_shutdown_stops(self):
         p = Printer()

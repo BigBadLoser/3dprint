@@ -164,7 +164,16 @@ Moonraker serves, with extra buttons to tap, pluck and knock.
 
 ## When the readings look wrong
 
-Record what the accelerometer heard and look at how each pluck was judged:
+Send the session log. The card at the bottom of the page has Copy, Save file
+and Show; the same text is appended to `belt_tuner.log` next to `klippy.log`,
+so Mainsail and Fluidd list it for download. It is plain text and holds the
+settings and belt layout in use, the standstill spectrum and hum lines, the
+tap response, and for every pluck the verdict with its numbers, the strongest
+lines before and after correction, how the vibration level decayed, and the
+spectrum the judge looked at. That is enough to see why a pluck was rejected
+and to set the thresholds without access to the printer.
+
+For the raw samples themselves, record what the accelerometer heard:
 
     python3 tools/kdata.py record ~/belts/run1 --stream beacon/dump_accel --duration 60
     ~/klippy-env/bin/python belt_tuner/replay.py ~/belts/run1 --belts "X front,X rear,Y left,Y right"

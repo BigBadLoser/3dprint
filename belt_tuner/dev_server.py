@@ -135,6 +135,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/printer/belt_tuner/status":
             with self.sim.lock:
                 self._status()
+        elif path == "/printer/belt_tuner/log":
+            with self.sim.lock:
+                self._send(200, json.dumps({"result": {
+                    "log": "\n".join(self.sim.session.log), "file": None}}))
         else:
             self._send(404, json.dumps({"error": {"message": "not found"}}))
 

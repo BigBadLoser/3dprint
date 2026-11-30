@@ -99,6 +99,8 @@ def fit_span(points, mass):
                        else "two positions agree; a third would confirm it")
     return out
 MAX_CLIPS = 120
+MAX_LOG = 4000      # lines
+LOG_VERSION = 1
 
 
 def psd(seg, nfft):
@@ -144,6 +146,7 @@ class Session:
         self.position = {}          # axis -> mm, kept current by the host
         self.geometry = {}          # belt -> p0 (mm), survives restarts
         self.cfg = c
+        self.log = []
         self.active = False
         self.event_id = 0
         self._reset_stream()
@@ -183,15 +186,59 @@ class Session:
         self._reset_stream()
         self._reset_results()
         self.active = True
+        c = self.cfg
+        self.log = []
+        self.say("belt_tuner log v%d" % LOG_VERSION)
+        self.say("groups " + "; ".join(
+            "%s[%s] axis=%s target=%g" % (n or "-", ", ".join(bs), a, t)
+            for (n, bs), a, t in zip(c["groups"], self.axes, self.targets)))
+        self.say("settings " + " ".join(
+            "%s=%s" % (k, c[k]) for k in (
+                "band", "tolerance", "window", "skip", "thresh", "noise_time",
+                "taps", "min_snr", "min_clarity", "min_ring", "span", "mass")))
+        self.say("geometry %s" % (self.geometry or "none"))
 
     def stop(self):
+        if self.active:
+            self.say("stop. " + "; ".join(
+                "%s %s Hz n=%d" % (b["name"], b["hz"], b["n"])
+                for b in map(self.belt_summary, self.cfg["belts"])))
         self.active = False
         self.pending = None
+
+    # ----- log: everything needed to see, from a pasted text, why the
+    # judge decided what it did
+
+    def say(self, text):
+        t = self.n_end / self.rate if self.rate else 0.0
+        if len(self.log) < MAX_LOG:
+            self.log.append("%7.2f  %s" % (t, text))
+
+    def _curve(self, f, P, ref):
+        """Band spectrum as text: dB over ref in 2 Hz steps."""
+        lo, hi = self._band()
+        edges = np.searchsorted(f, np.arange(lo, hi + 2.0, 2.0))
+        return "f0=%g df=2 dB: " % lo + " ".join(
+            "%d" % round(10 * math.log10(float(P[a:max(b, a + 1)].max()) / ref + 1e-12))
+            for a, b in zip(edges[:-1], edges[1:]))
+
+    def _envelope(self, onset):
+        """Band level after an onset, dB over the standstill floor, one
+        value per detector step: shows whether anything keeps ringing."""
+        n = min(len(self.energies), (self.n_end - onset) // self.hop + 2)
+        e = list(self.energies)
+        floor = float(np.percentile(e, 25))
+        return " ".join("%d" % round(10 * math.log10(v / floor))
+                        for v in e[len(e) - n:])
 
     # ----- commands from the page
 
     def command(self, cmd, args=None):
         args = args or {}
+        if cmd != "set" or "target" in args:
+            self.say("cmd %s %s (belt %s, pos %s)" % (
+                cmd, args or "", self.belt,
+                self.pos(self.belt) if self.belt in self.group_of else None))
         if cmd == "phase":
             ph = str(args.get("phase", ""))
             if ph not in PHASES:
@@ -225,6 +272,10 @@ class Session:
         elif cmd == "sweep_done":
             if self.sweep:
                 fit = self._sweep_fit()
+                self.say("sweep %s points %s fit %s" % (
+                    self.sweep["belt"],
+                    sorted((p, [round(v, 1) for v in fs])
+                           for p, fs in self.sweep["points"].items()), fit))
                 if fit["ok"]:
                     self.geometry[self.sweep["belt"]] = fit["p0"]
                     self.plucks[self.sweep["belt"]] = []
@@ -303,6 +354,7 @@ class Session:
         self.win = int(r * self.cfg["window"])
         self.nfft = 1 << int(math.ceil(math.log(r / 0.2, 2)))
         self.keep = int(r * max(KEEP, self.cfg["noise_time"] + 2.0))
+        self.say("accelerometer %.1f Hz, nfft %d" % (r, self.nfft))
         bf = np.fft.rfftfreq(2 * self.hop, 1.0 / r)
         lo, hi = self._band()
         self.block_band = (bf >= lo) & (bf <= hi)
@@ -346,6 +398,8 @@ class Session:
                 # someone touched the printer: start the quiet stretch again
                 self.noise_from = onset + int(0.6 * self.rate)
                 self.refractory = self.noise_from
+                self.say("quiet restarted: %.0f dB over floor"
+                         % (10 * math.log10(e / floor)))
                 continue
             if self.phase == "tap":
                 skip, n = int(TAP_SKIP * self.rate), int(TAP_WINDOW * self.rate)
@@ -369,6 +423,10 @@ class Session:
         self.Pn = np.mean(parts, axis=0)
         f = self._freqs()
         self.hum = self._lines(f, self.Pn)
+        lo, hi = self._band()
+        med = float(np.median(self.Pn[(f >= lo) & (f <= hi)]))
+        self.say("quiet done: level %.3g, hum %s" % (med, self.hum or "none"))
+        self.say("quiet spec " + self._curve(f, self.Pn, med))
         self.phase = "tap" if self.tap_count < self.cfg["taps"] else "tune"
         if self.phase == "tap":
             self._enter("tap")
@@ -413,6 +471,19 @@ class Session:
         res["belt"] = self.belt
         self.last = res
         res["sweep"] = bool(self.sweep)
+        self.say("pluck #%d belt=%s pos=%s %s f=%s strength=%s clarity=%s"
+                 " ring=%s%s | %s" % (
+                     self.event_id, self.belt, self.pos(self.belt),
+                     "OK" if res["ok"] else "REJECTED", res["f"], res["snr"],
+                     res["clarity"], res["ring"],
+                     " sweep" if self.sweep else "", res["note"]))
+        self.say("  peaks " + " ".join("%.1f:%.2f" % (p["f"], p["a"])
+                                       for p in res["peaks"])
+                 + " | raw " + " ".join("%.1f:%.0f" % r for r in res["raw"]))
+        self.say("  level " + self._envelope(ev["onset"]))
+        if res["spec"]:
+            self.say("  spec f0=%d df=1 (0-100 = -30..0 dB): " % res["spec"]["f0"]
+                     + " ".join(map(str, res["spec"]["v"])))
         if not res["ok"]:
             return
         if self.sweep:
@@ -472,6 +543,9 @@ class Session:
         if med > 0:
             self.Hn = np.clip(H / med, 0.25, 25.0)
             self.resonances = self._lines(f, H, factor=3.0)
+            self.say("tap %d: resonances %s" % (self.tap_count, self.resonances))
+            if self.tap_count == self.cfg["taps"]:
+                self.say("tap spec " + self._curve(f, H, med))
         self.last = {"id": self.event_id, "ok": True, "kind": "tap",
                      "note": "tap %d" % self.tap_count}
         if self.tap_count >= self.cfg["taps"] and self.phase == "tap":
@@ -501,8 +575,16 @@ class Session:
 
         Sb = S[i0:i1]
         loc = np.flatnonzero((Sb[1:-1] >= Sb[:-2]) & (Sb[1:-1] > Sb[2:])) + 1 + i0
+        # strongest lines before any hum or tap correction, as multiples of
+        # the standstill level: what the accelerometer plainly heard
+        raw = []
+        for i in sel[np.argsort(-P[sel])]:
+            if len(raw) == 5:
+                break
+            if all(abs(f[i] - g) > 4.0 for g, _ in raw):
+                raw.append((float(f[i]), float(P[i] / level)))
         res = {"ok": False, "kind": "pluck", "f": None, "snr": 0.0,
-               "clarity": 0.0, "ring": 0.0, "peaks": [],
+               "clarity": 0.0, "ring": 0.0, "peaks": [], "raw": raw,
                "spec": self._spec(f, S, i0, i1)}
         if len(loc) == 0:
             res["note"] = "nothing in the %g-%g Hz band" % (lo, hi)
