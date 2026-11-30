@@ -14,7 +14,7 @@ and Kalico `klippy/extras/*`) and still needs checking on the real machine.
 | Beacon Rev H | Eddy coil (distance to bed), coil thermistor, accelerometer, contact detection in firmware |
 | Chube Conduction hotend | Ceramic heater, run with Kalico MPC (gives a heater-power signal) |
 | Mirrored Sherpa Micro | Extruder motor LDO-36STH20-1004AHG(XH): 1.0 A rated, 0.095 Nm; was run at 0.6 A (skips past ~25 mm³/s), raised to 0.8 A |
-| BTT Kraken + CM4 | Socketed (plug-in) stepper drivers; currently all TMC2209 (UART). 48 V-capable drivers on hand (type TBD) |
+| BTT Manta M8P V2.0 (STM32H723) + CM4 | Socketed stepper drivers, currently all TMC2209 (UART) at 24 V. Board takes HV (24–60 V) per driver via jumpers. A 48 V supply is already in the printer; 48 V-capable drivers on hand (TMC5160 HV planned) |
 | Kalico | Has `load_cell`, `load_cell_probe`, `ldc1612`, `tmc/stallguard_dump`, MPC |
 
 ## What the K3's config tells us (checked 2026-11-20)
