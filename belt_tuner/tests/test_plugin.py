@@ -107,6 +107,7 @@ class WebRequest:
 
 class Printer:
     config_error = command_error = Error
+    extra = {}
 
     def __init__(self, **opts):
         self.reactor = Reactor()
@@ -136,6 +137,7 @@ class Printer:
             # like the real one, it knows its chips only after its connect
             "resonance_tester": types.SimpleNamespace(),
         }
+        self.objects.update(self.extra)
         self.said = []
         self.tuner = belt_tuner.load_config(Config(self, opts))
         self.events["klippy:connect"]()
@@ -360,6 +362,33 @@ class TestPlugin(unittest.TestCase):
         p.run(0.5)
         p.web("stop")
         self.assertEqual(open(r.result["file"]).read().count("belt_tuner log v1"), 2)
+
+    def test_quiet_fans_are_held_off_and_given_back(self):
+        fan = types.SimpleNamespace(fan_speed=0.4, idle_speed=0.4, standby_speed=0.1)
+        Printer.extra = {"controller_fan ebox": fan, "fan": types.SimpleNamespace()}
+        try:
+            p = Printer(quiet_fans="controller_fan ebox")
+            p.web("start")
+            self.assertEqual((fan.fan_speed, fan.idle_speed, fan.standby_speed), (0, 0, 0))
+            self.assertEqual(p.web()["quiet_fans"], 1)
+            p.run(6.0)
+            self.assertEqual(p.web()["phase"], "noise")     # waiting for spin-down
+            p.run(3.0)
+            self.assertEqual(p.web()["phase"], "tap")
+            p.web("stop")
+            self.assertEqual((fan.fan_speed, fan.idle_speed, fan.standby_speed), (0.4, 0.4, 0.1))
+            p.web("start")
+            p.events["klippy:shutdown"]()                   # also on a shutdown
+            self.assertEqual(fan.fan_speed, 0.4)
+            p.web("start")
+            p.state = "printing"                            # and when a print starts
+            p.run(0.5)
+            self.assertEqual(fan.fan_speed, 0.4)
+            for bad in ("fan", "controller_fan nope"):
+                with self.assertRaises(Error):
+                    Printer(quiet_fans=bad)
+        finally:
+            Printer.extra = {}
 
     def test_shutdown_stops(self):
         p = Printer()

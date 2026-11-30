@@ -252,9 +252,12 @@ class Session:
         self.stacks = {}            # (belt, pos) -> recent whitened spectra
         self.track = {}             # belt -> where its note was last read
 
-    def start(self):
+    def start(self, settle=0.0):
+        """settle: seconds to wait before learning the standstill hum (for
+        fans that were just switched off to spin down)."""
         self._reset_stream()
         self._reset_results()
+        self.settle = settle
         self.active = True
         c = self.cfg
         self.log = []
@@ -448,7 +451,7 @@ class Session:
         self.block_win = np.hanning(2 * self.hop)[:, None]
         self.energies = collections.deque(maxlen=int(4.0 / HOP))
         self.next_block = self.n_end // self.hop
-        self.noise_from = self.n_end
+        self.noise_from = self.n_end + int(getattr(self, "settle", 0.0) * r)
 
     def _band(self):
         lo, hi = self.cfg["band"]

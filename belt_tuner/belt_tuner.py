@@ -32,6 +32,10 @@
 #   #skip: 0.08           s ignored after the finger lets go, then
 #   #window: 0.5          s of ringing analysed
 #   #onset_threshold: 8   how far above the standstill level an event starts
+#   #quiet_fans:          fans to hold off while measuring, by section name,
+#                         e.g. "controller_fan ebox_inlet, controller_fan
+#                         ebox_exhaust_1". Only [controller_fan] sections.
+#                         They resume when measuring stops.
 #   #timeout: 600         s without a pluck before measuring stops
 #   #save_path:           folder for raw clips of every pluck (off if unset)
 #
@@ -53,6 +57,7 @@ import time
 import numpy as np
 
 POLL = 0.1
+FAN_SETTLE = 5.0    # s for a fan that was just stopped to spin down
 
 
 def _load_dsp():
@@ -120,6 +125,9 @@ class BeltTuner:
         self.park_speed = config.getfloat("park_speed", 100.0, above=0.0)
         self.timeout = config.getfloat("timeout", 600.0, minval=30.0)
         self.save_path = config.get("save_path", None)
+        self.quiet_names = [n.strip() for n in
+                            config.get("quiet_fans", "").split(",") if n.strip()]
+        self.quieted = []           # (fan object, {attribute: value}) to restore
         self.aclient = None
         self.timer = None
         self.error = None
@@ -174,6 +182,36 @@ class BeltTuner:
     def _connect(self):
         if self.chip_name is not None:
             self._find_chip()
+        for name in self.quiet_names:
+            fan = self.printer.lookup_object(name, None)
+            if not (name.startswith("controller_fan ")
+                    and hasattr(fan, "fan_speed") and hasattr(fan, "idle_speed")):
+                raise self.printer.config_error(
+                    "belt_tuner: quiet_fans takes [controller_fan] sections,"
+                    " not '%s'" % name)
+
+    # ----- fans
+
+    def _quiet(self):
+        # A controller fan sets its own speed once a second from these
+        # values, so zeroing them stops it within a second; putting them
+        # back lets it carry on as configured.
+        if self.quieted:
+            return
+        for name in self.quiet_names:
+            fan = self.printer.lookup_object(name)
+            saved = {a: getattr(fan, a)
+                     for a in ("fan_speed", "idle_speed", "standby_speed")
+                     if hasattr(fan, a)}
+            for a in saved:
+                setattr(fan, a, 0.0)
+            self.quieted.append((fan, saved))
+
+    def _unquiet(self):
+        for fan, saved in self.quieted:
+            for a, v in saved.items():
+                setattr(fan, a, v)
+        self.quieted = []
 
     def _find_chip(self):
         # Looked up when first needed, not at connect: [resonance_tester]
@@ -243,7 +281,10 @@ class BeltTuner:
         if self.chip is None:
             self._find_chip()
         self.aclient = self.chip.start_internal_client()
-        self.session.start()
+        self._quiet()
+        self.session.start(settle=FAN_SETTLE if self.quieted else 0.0)
+        if self.quieted:
+            self.session.say("held off: %s" % ", ".join(self.quiet_names))
         self.log_written = 0
         self.session.say("%s, kinematics %s, chip %s" % (
             time.strftime("%Y-%m-%d %H:%M:%S"), self.kinematics,
@@ -263,6 +304,7 @@ class BeltTuner:
             self.reactor.unregister_timer(self.timer)
             self.timer = None
         self.session.stop()
+        self._unquiet()
         self.error = why
         if why:
             self.session.say("stopped: %s" % why)
@@ -417,6 +459,7 @@ class BeltTuner:
         st["machine"] = machine
         st["sweep_positions"] = self._sweep_positions(now)
         st["error"] = self.error
+        st["quiet_fans"] = len(self.quieted)
         web_request.send(st)
 
     def _web_log(self, web_request):

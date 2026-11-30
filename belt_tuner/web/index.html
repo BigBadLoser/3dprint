@@ -299,7 +299,7 @@ canvas { width: 100%; height: 110px; display: block; }
     show($("idle"), !s.active);
     show($("live"), s.active);
     $("foot").textContent = s.active
-      ? (s.rate ? "Accelerometer at " + s.rate + " Hz" : "Waiting for the accelerometer…")
+      ? (s.rate ? "Accelerometer at " + s.rate + " Hz" : "Waiting for the accelerometer…") + (s.quiet_fans ? " · " + s.quiet_fans + (s.quiet_fans === 1 ? " fan" : " fans") + " held off until you stop" : "")
       : "Stopped. Readings stay until the next start.";
     if (!s.active) { show($("live"), s.belts.some(function (b) { return b.n; })); if ($("live").hidden) return; }
 

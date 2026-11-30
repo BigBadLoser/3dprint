@@ -84,8 +84,10 @@ single pluck can be read. The tuner handles this without being told:
   After a sweep, the tuner follows that belt's note and ignores the others.
 
 What helps most is physical: park the toolhead right next to the belt being
-plucked (for a side belt, the other axis at that end), switch off fans that
-show up as hum lines, and shorten `window` to about twice the time the note
+plucked (for a side belt, the other axis at that end), silence fans that
+show up as hum lines (`quiet_fans` holds electronics-bay fans off for the
+length of a session; they resume on Stop, on timeout, on shutdown and when
+a print starts), and shorten `window` to about twice the time the note
 actually rings (the log's `ring=` values; `window: 0.3` on the K3).
 
 ## Install
@@ -133,6 +135,8 @@ client (the usual LAN setup).
     #skip: 0.08           s ignored after the finger lets go
     #window: 0.5          s of ringing analysed
     #onset_threshold: 8   how far above standstill an event starts
+    #quiet_fans:          [controller_fan] sections to hold off while
+    #                     measuring, e.g. "controller_fan ebox_inlet"
     #timeout: 600         s without a pluck before measuring stops
     #save_path:           folder for raw clips of every pluck (off if unset)
 
