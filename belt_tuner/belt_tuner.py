@@ -13,6 +13,12 @@
 #                             belts:
 #                                 X: X front, X rear
 #                                 Y: Y left, Y right
+#   #sweep_axes:          per group, the axis that changes those belts' free
+#                         span: "x, y". Default: the group's name if it
+#                         starts with X or Y, else none (no span sweep)
+#   #sweep_positions: 0.3, 0.5, 0.7
+#                         where along that axis the sweep plucks, as
+#                         fractions of its travel
 #   #park_position:       x, y[, z] for the Park button (default: bed centre)
 #   #park_speed: 100
 #   #span: 0              mm of free belt plucked; with it tension is shown
@@ -22,10 +28,12 @@
 #
 #   BELT_TUNER_START / BELT_TUNER_STOP   measure / stop measuring
 #   BELT_TUNER_PARK                      move to park_position
+#   BELT_TUNER_MOVE AXIS=Y POS=120       move one axis (the sweep buttons)
 #   BELT_TUNER                           print the current readings
 #
-# It never heats or extrudes. It moves only on BELT_TUNER_PARK, and refuses
-# to start or move during a print.
+# It never heats or extrudes. It moves only on BELT_TUNER_PARK and
+# BELT_TUNER_MOVE (the page's Park and sweep position buttons), and
+# refuses to start or move during a print.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import importlib.util
@@ -68,11 +76,27 @@ class BeltTuner:
             belts = [b.strip() for b in rest.split(",") if b.strip()]
             if belts:
                 groups.append((name.strip(), belts))
+        axes = config.get("sweep_axes", None)
+        if axes is None:
+            axes = [n[:1].lower() if n[:1].lower() in ("x", "y") else None
+                    for n, _ in groups]
+        else:
+            axes = [a.strip().lower() or None for a in axes.split(",")]
+            if len(axes) != len(groups) or any(
+                    a not in ("x", "y", None) for a in axes):
+                raise config.error(
+                    "belt_tuner: sweep_axes is x, y or empty, one per group")
+        self.sweep_at = config.getfloatlist("sweep_positions", (0.3, 0.5, 0.7))
+        if len(self.sweep_at) < 2 or any(
+                not 0.02 <= v <= 0.98 for v in self.sweep_at):
+            raise config.error(
+                "belt_tuner: sweep_positions are fractions of travel, 2 or more")
         targets = config.getfloatlist("target", (110.0,))
         if any(not band[0] <= t <= band[1] for t in targets):
             raise config.error("belt_tuner: target must lie inside band")
         try:
             self.session = self._session(dsp, config, band, groups, targets)
+            self.session.axes = axes
         except ValueError as e:
             raise config.error("belt_tuner: %s" % e)
         self.park = config.getfloatlist("park_position", None)
@@ -96,6 +120,8 @@ class BeltTuner:
                                     desc="Stop listening for belt plucks")
         self.gcode.register_command("BELT_TUNER_PARK", self.cmd_PARK,
                                     desc="Move the toolhead to the pluck position")
+        self.gcode.register_command("BELT_TUNER_MOVE", self.cmd_MOVE,
+                                    desc="Move one axis for the belt span sweep")
         self.gcode.register_command("BELT_TUNER", self.cmd_REPORT,
                                     desc="Report belt pluck readings")
         wh = self.printer.lookup_object("webhooks")
@@ -144,8 +170,27 @@ class BeltTuner:
             st = se.get_status(eventtime).get("steppers", {})
             motors = any(on for n, on in st.items()
                          if n.startswith(("stepper_x", "stepper_y")))
+        self._locate()
         return {"homed": "x" in homed and "y" in homed, "motors": motors,
                 "printing": self._printing()}
+
+    def _locate(self):
+        # commanded position: it is where the toolhead rests between moves
+        pos = self.printer.lookup_object("toolhead").get_position()
+        self.session.position = {"x": pos[0], "y": pos[1]}
+
+    def _sweep_positions(self, eventtime):
+        st = self.printer.lookup_object("toolhead").get_status(eventtime)
+        lo, hi = st["axis_minimum"], st["axis_maximum"]
+        out = []
+        for axis in self.session.axes:
+            if axis is None:
+                out.append(None)
+                continue
+            i = "xy".index(axis)
+            out.append([round(lo[i] + f * (hi[i] - lo[i]), 1)
+                        for f in self.sweep_at])
+        return out
 
     # ----- measuring
 
@@ -206,6 +251,7 @@ class BeltTuner:
         msgs = list(ac.msgs)
         del ac.msgs[:len(msgs)]
         rows = [r for m in msgs for r in m["data"]]
+        self._locate()
         if rows:
             a = np.asarray(rows, dtype=float)
             self.session.feed(a[:, 0], a[:, 1:4])
@@ -222,6 +268,26 @@ class BeltTuner:
         if self.aclient is None:
             return self.reactor.NEVER
         return eventtime + POLL
+
+    def _move(self, axis, value):
+        if self._printing():
+            raise self.printer.command_error("belt_tuner: not during a print")
+        th = self.printer.lookup_object("toolhead")
+        st = th.get_status(self.reactor.monotonic())
+        if axis not in ("x", "y"):
+            raise self.printer.command_error("belt_tuner: AXIS is X or Y")
+        if axis not in st["homed_axes"]:
+            raise self.printer.command_error(
+                "belt_tuner: home %s first" % axis.upper())
+        i = "xy".index(axis)
+        if not st["axis_minimum"][i] <= value <= st["axis_maximum"][i]:
+            raise self.printer.command_error(
+                "belt_tuner: %s=%.1f is outside the axis" % (axis.upper(), value))
+        pos = [None, None, None]
+        pos[i] = value
+        th.manual_move(pos, self.park_speed)
+        th.wait_moves()
+        self._locate()
 
     def _park(self):
         if self._printing():
@@ -240,6 +306,7 @@ class BeltTuner:
             raise self.printer.command_error("belt_tuner: home Z first")
         th.manual_move(pos, self.park_speed)
         th.wait_moves()
+        self._locate()
 
     # ----- g-code
 
@@ -255,6 +322,9 @@ class BeltTuner:
     def cmd_PARK(self, gcmd):
         self._park()
 
+    def cmd_MOVE(self, gcmd):
+        self._move(gcmd.get("AXIS").lower(), gcmd.get_float("POS"))
+
     def cmd_REPORT(self, gcmd):
         st = self.session.status()
         lines = ["belt_tuner: %s, target %s Hz"
@@ -267,15 +337,18 @@ class BeltTuner:
             line = "  %s: %.1f Hz (%+.1f), %d plucks" % (
                 b["name"], b["hz"], b["delta"], b["n"])
             if b["tension"] is not None:
-                line += ", ~%.0f N" % b["tension"]
+                line += ", ~%.0f N on a %.0f mm span" % (b["tension"], b["span"])
             lines.append(line)
         gcmd.respond_info("\n".join(lines))
 
     # ----- web
 
     def _web_status(self, web_request):
+        now = self.reactor.monotonic()
+        machine = self._machine(now)        # also brings the position up to date
         st = self.session.status()
-        st["machine"] = self._machine(self.reactor.monotonic())
+        st["machine"] = machine
+        st["sweep_positions"] = self._sweep_positions(now)
         st["error"] = self.error
         web_request.send(st)
 
@@ -289,6 +362,15 @@ class BeltTuner:
                 if cmd != "stop" and self._printing():
                     raise ValueError("not during a print")
                 self.gcode.run_script("BELT_TUNER_" + cmd.upper())
+            elif cmd == "move":
+                if self._printing():
+                    raise ValueError("not during a print")
+                axis = self.session.axes[self.session.group_of[self.session.belt]]
+                if axis is None:
+                    raise ValueError("no sweep axis for this belt")
+                self.gcode.run_script("BELT_TUNER_MOVE AXIS=%s POS=%.3f"
+                                      % (axis.upper(), float(args["pos"])))
+                self.last_activity = self.reactor.monotonic()
             else:
                 self.session.command(cmd, args)
                 self.last_activity = self.reactor.monotonic()

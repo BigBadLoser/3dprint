@@ -32,6 +32,36 @@ the Y pair of a cross gantry) are only comparable within their pair.
    scatter shown as ±Hz. Three plucks within tolerance of the target on
    both belts of a group and the group shows as matched.
 
+## Span sweep: is it the belt, and how tight is it
+
+The note depends on the free span, and the span follows the axis the belt
+drives. On the K3 (cross gantry, one belt along each side of the frame, the
+two opposite belts carrying one cross rail) the left and right belts change
+span with Y and the front and rear belts with X. The tuner uses that:
+
+1. Select a belt and press **Measure span**.
+2. Press each position button (the printer moves that one axis) and pluck
+   three times at each.
+3. The tuner fits the line 1/f against position.
+
+A note that stays put wherever the axis stands is the printer ringing, not
+the belt, and is refused. A note that follows the line gives the belt's
+tension in newtons from the slope and the fixed part of the span from the
+intercept, so nothing has to be measured with a ruler; only `belt_mass`
+must be right. It does not matter which side of the carriage you pluck: the
+fit finds out whether that span grows or shrinks with the axis. Once a span
+is measured, every later reading of that belt shows tension, at any
+position, until Klipper restarts.
+
+Readings only count at the position they were taken: move the axis and a
+belt's card empties rather than compare notes from two different spans.
+The two belts of a pair always have equal spans (their carriages hold the
+same rail), so matching a pair in Hz works at any position.
+
+Where along the span you pluck does not change the note, only its overtones:
+pluck near the middle and gently. Mid-span plucks carry the least of the
+octave, which is what the judge is most easily fooled by.
+
 ## Install
 
 On the printer's host:
@@ -61,6 +91,9 @@ client (the usual LAN setup).
     #band: 50, 250        Hz searched for the belt's note
     #belts: A, B          names shown on the page; belts that must match
     #                     each other share a line, see below
+    #sweep_axes:          per group, the axis that changes the span ("x, y");
+    #                     default: taken from group names starting X or Y
+    #sweep_positions: 0.3, 0.5, 0.7     fractions of that axis' travel
     #park_position:       x, y[, z]; default is the centre of X and Y
     #park_speed: 100
     #span: 0              mm of free belt plucked; with it tension is shown in N
@@ -68,7 +101,7 @@ client (the usual LAN setup).
     #timeout: 600         s without a pluck before measuring stops
     #save_path:           folder for raw clips of every pluck (off if unset)
 
-A cross gantry with two belts per axis:
+A cross gantry with one belt per side, opposite belts forming a pair:
 
     [belt_tuner]
     belts:
@@ -77,11 +110,13 @@ A cross gantry with two belts per axis:
     target: 110, 88
 
 G-code: `BELT_TUNER_START`, `BELT_TUNER_STOP`, `BELT_TUNER_PARK`,
+`BELT_TUNER_MOVE AXIS=Y POS=120`,
 `BELT_TUNER` (print the readings). `printer.belt_tuner` exposes `active`,
 `phase`, `targets` and `belts` (name to Hz) to macros.
 
-Safety: it never heats or extrudes, moves only when Park is pressed, refuses
-to start or park during a print, and stops by itself when a print starts,
+Safety: it never heats or extrudes, moves only when Park or a sweep position
+button is pressed (one axis, inside its limits), refuses to start or move
+during a print, and stops by itself when a print starts,
 on shutdown, or after `timeout`. Note that Klipper's own `[idle_timeout]`
 will switch the motors off under you; the page warns when they are off.
 

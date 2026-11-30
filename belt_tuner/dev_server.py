@@ -24,7 +24,12 @@ import belt_dsp                         # noqa: E402
 import synth                            # noqa: E402
 
 
-TRUE = {"X front": 104.0, "X rear": 113.0, "Y left": 82.0, "Y right": 91.0}
+# Each simulated belt has a tension (N) and a free span that grows with
+# its axis: span = position + OFFSET mm. Its note follows from both.
+TRUE = {"X front": 19.7, "X rear": 23.2, "Y left": 12.56, "Y right": 15.12}
+OFFSET = {"X front": 40.0, "X rear": 40.0, "Y left": 55.0, "Y right": 55.0}
+MASS = 0.0126
+TRAVEL = 300.0
 GROUPS = [("X", ["X front", "X rear"]), ("Y", ["Y left", "Y right"])]
 
 
@@ -32,8 +37,9 @@ class Sim:
     def __init__(self):
         self.lock = threading.Lock()
         self.session = belt_dsp.Session(
-            {"groups": GROUPS, "target": [110.0, 88.0],
-             "span": 150.0, "mass": 0.0126})
+            {"groups": GROUPS, "target": [110.0, 80.0],
+             "axes": ["x", "y"], "mass": MASS})
+        self.session.position = {"x": TRAVEL / 2, "y": TRAVEL / 2}
         self.printer = synth.Printer()
         self.true = dict(TRUE)
         self.homed = True
@@ -55,8 +61,15 @@ class Sim:
         st["machine"] = {"homed": self.homed, "motors": self.homed,
                          "printing": False}
         st["error"] = None
-        st["dev"] = {"true": self.true}
+        st["sweep_positions"] = [[round(f * TRAVEL, 1) for f in (0.3, 0.5, 0.7)]
+                                 for _ in GROUPS]
+        st["dev"] = {"true": {b: round(self.note(b), 1) for b in self.true}}
         return st
+
+    def note(self, belt):
+        s = self.session
+        span = (s.pos(belt) + OFFSET[belt]) / 1000.0
+        return (self.true[belt] / MASS) ** 0.5 / (2 * span)
 
     def command(self, cmd, args):
         s = self.session
@@ -68,14 +81,19 @@ class Sim:
             s.stop()
         elif cmd == "park":
             self.homed = True
+            s.position = {"x": TRAVEL / 2, "y": TRAVEL / 2}
+        elif cmd == "move":
+            s.position[s.axes[s.group_of[s.belt]]] = float(args["pos"])
         elif cmd == "dev_tap":
             self.printer.tap()
         elif cmd == "dev_knock":
             self.printer.knock()
         elif cmd == "dev_pluck":
-            self.printer.pluck(self.true[s.belt])
+            self.printer.pluck(self.note(s.belt))
         elif cmd == "dev_turn":
-            self.true[s.belt] = round(self.true[s.belt] + float(args["hz"]), 2)
+            # tension goes with the square of the note
+            k = 1 + float(args["hz"]) / self.note(s.belt)
+            self.true[s.belt] = self.true[s.belt] * k * k
         else:
             s.command(cmd, args)
 

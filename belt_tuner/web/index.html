@@ -108,6 +108,12 @@ canvas { width: 100%; height: 110px; display: block; }
 .target button { width: 44px; padding: 0; font-size: 20px; }
 .target output { min-width: 86px; text-align: center; font-weight: 600; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.hint { color: var(--dim); font-size: 14px; margin: 0 0 10px; }
+.hint.ok { color: var(--ok); } .hint.off { color: var(--off); }
+.stops { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 8px; }
+.stops button { padding: 8px 6px; line-height: 1.25; border-width: 2px; }
+.stops button.now { border-color: var(--accent); }
+.stops button small { display: block; color: var(--dim); font-size: 12px; }
 .dev { border-style: dashed; }
 .dev h3 { display: block; } .dev h3 span { display: block; font-weight: 400; margin-top: 2px; }
 .foot { color: var(--dim); font-size: 12px; text-align: center; margin-top: 16px; }
@@ -163,6 +169,13 @@ canvas { width: 100%; height: 110px; display: block; }
 
       <div id="matched" class="matched" hidden>All belts are on target.</div>
       <div class="belts" id="belts"></div>
+
+      <div class="card set" id="span-card" hidden>
+        <h3 id="span-title">Span</h3>
+        <p id="span-text" class="hint"></p>
+        <div class="stops" id="stops" hidden></div>
+        <div class="pair"><button id="sweep-go"></button><button id="sweep-end" hidden></button></div>
+      </div>
 
       <div class="card spec">
         <h3>Last pluck <span id="peaks"></span></h3>
@@ -296,7 +309,7 @@ canvas { width: 100%; height: 110px; display: block; }
     $("target").textContent = fmt(s.target) + " Hz";
     var gname = s.groups[s.group].name;
     $("target-title").textContent = gname ? "Target for the " + gname + " belts" : "Target";
-    renderRead(s); renderBelts(s); renderSpec(s);
+    renderRead(s); renderBelts(s); renderSpan(s); renderSpec(s);
     show($("dev"), !!s.dev);
     if (s.dev) $("dev-true").textContent = "true: " + Object.keys(s.dev.true).map(function (k) { return k + " " + s.dev.true[k].toFixed(1); }).join(", ");
   }
@@ -321,6 +334,11 @@ canvas { width: 100%; height: 110px; display: block; }
     } else if (!L.ok) {
       $("hz").textContent = "—"; v.className = "verdict bad"; v.textContent = "Not counted";
       $("note").textContent = L.note.charAt(0).toUpperCase() + L.note.slice(1) + ".";
+    } else if (L.sweep && s.sweep) {
+      var here = s.sweep.points.filter(function (p) { return Math.abs(p.pos - s.sweep.pos) < 0.5; })[0];
+      $("hz").textContent = fmt(L.f); v.className = "verdict";
+      v.textContent = "Recorded at " + s.sweep.axis.toUpperCase() + " " + fmt(s.sweep.pos, 0);
+      $("note").textContent = here && here.n >= 3 ? "Enough here. Move to another position below." : "Pluck " + (3 - (here ? here.n : 0)) + " more at this position.";
     } else {
       var lb = s.belts.filter(function (b) { return b.name === L.belt; })[0];
       var d = L.f - (lb ? lb.target : s.target);
@@ -334,7 +352,7 @@ canvas { width: 100%; height: 110px; display: block; }
     var w = span(s), z = $("zone");
     z.style.left = pos(s, s.target - s.tolerance); z.style.right = "calc(100% - " + pos(s, s.target + s.tolerance) + ")";
     $("s-lo").textContent = fmt(s.target - w, 0); $("s-mid").textContent = fmt(s.target); $("s-hi").textContent = fmt(s.target + w, 0);
-    var mine = s.groups[s.group].belts, dot = $("last-dot"), on = !!(L && L.ok && mine.indexOf(L.belt) >= 0);
+    var mine = s.groups[s.group].belts, dot = $("last-dot"), on = !!(L && L.ok && !L.sweep && mine.indexOf(L.belt) >= 0);
     show(dot, on); if (on) dot.style.left = pos(s, L.f);
     var sc = $("scale");
     s.belts.forEach(function (b, bi) {
@@ -386,12 +404,52 @@ canvas { width: 100%; height: 110px; display: block; }
       var sub = [];
       if (b.spread != null) sub.push("±" + fmt(b.spread) + " Hz");
       if (b.tension != null) sub.push("≈ " + fmt(b.tension, 0) + " N");
-      q(".sub").textContent = sub.join(" · ") || (b.name === s.belt ? "Selected" : "Tap to select");
+      q(".sub").textContent = sub.join(" · ") || (b.elsewhere ? "Readings are from another position" : b.name === s.belt ? "Selected" : "Tap to select");
       var tag = q(".tag"), t = { empty: ["", "No reading"], few: ["", "Needs 3 plucks"], ok: ["ok", "On target"],
         low: ["off", "Tighten · " + signed(b.delta || 0)], high: ["off", "Loosen · " + signed(b.delta || 0)] }[b.state];
       tag.className = "tag " + t[0]; tag.textContent = t[1];
     });
     show($("matched"), s.matched);
+  }
+
+  var stopsKey = "";
+  function cap(t) { return t.charAt(0).toUpperCase() + t.slice(1) + "."; }
+  function renderSpan(s) {
+    var g = s.groups[s.group], b = s.belts.filter(function (x) { return x.name === s.belt; })[0];
+    show($("span-card"), s.active && !!g.axis);
+    if (!g.axis) return;
+    var AX = g.axis.toUpperCase(), sw = s.sweep, text = $("span-text"), stops = $("stops");
+    show(stops, !!sw); show($("sweep-end"), !!sw);
+    if (!sw) {
+      $("span-title").textContent = "Span of " + s.belt;
+      text.className = "hint";
+      text.textContent = b.measured
+        ? "Measured: " + fmt(b.span, 0) + " mm of free belt at " + AX + " " + fmt(b.pos, 0) + ". The tension shown uses it."
+        : "Pluck this belt at a few " + AX + " positions. The note must follow the span; that proves it is the belt, and gives its length and tension without a ruler.";
+      $("sweep-go").textContent = b.measured ? "Measure again" : "Measure span";
+      return;
+    }
+    $("span-title").textContent = "Measuring the span of " + sw.belt;
+    text.className = "hint" + (sw.fit.ok ? " ok" : sw.fit.p0 != null || sw.points.length > 1 ? " off" : "");
+    text.textContent = cap(sw.fit.note) + (sw.fit.ok ? " Tension ≈ " + fmt(sw.fit.tension, 0) + " N, span here " + fmt(Math.abs(sw.pos - sw.fit.p0), 0) + " mm." : "");
+    var list = (s.sweep_positions || [])[s.group] || [], key = s.group + ":" + list.join(",");
+    if (key !== stopsKey) {
+      stopsKey = key; stops.innerHTML = "";
+      list.forEach(function (p) {
+        var el = document.createElement("button");
+        el.innerHTML = "<span></span><small></small>";
+        el.onclick = function () { cmd("move", { pos: p }); };
+        stops.appendChild(el);
+      });
+    }
+    list.forEach(function (p, i) {
+      var el = stops.children[i], pt = sw.points.filter(function (x) { return Math.abs(x.pos - p) < 0.5; })[0];
+      el.className = Math.abs(p - sw.pos) < 0.5 ? "now" : "";
+      el.firstChild.textContent = AX + " " + fmt(p, 0);
+      el.lastChild.textContent = pt ? fmt(pt.hz) + " Hz · " + pt.n : "not yet";
+    });
+    $("sweep-go").textContent = "Start over";
+    $("sweep-end").textContent = sw.fit.ok ? "Save and park" : "Cancel and park";
   }
 
   function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
@@ -429,6 +487,8 @@ canvas { width: 100%; height: 110px; display: block; }
   $("power").onclick = function () { cmd(st && st.active ? "stop" : "start"); };
   $("park").onclick = function () { cmd("park"); };
   $("skip-tap").onclick = function () { cmd("phase", { phase: "tune" }); };
+  $("sweep-go").onclick = function () { cmd("sweep"); };
+  $("sweep-end").onclick = function () { cmd("sweep_done").then(function () { return cmd("park"); }); };
   $("undo").onclick = function () { cmd("undo"); };
   $("clear").onclick = function () { cmd("clear", { belt: st.belt }); };
   function nudge(d) {

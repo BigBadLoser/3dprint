@@ -163,5 +163,76 @@ class TestStatus(unittest.TestCase):
         self.assertEqual(len(st["last"]["spec"]["v"]), 200)
 
 
+MASS = 0.0126
+
+
+def note(tension, span_mm):
+    return (tension / MASS) ** 0.5 / (2 * span_mm / 1000.0)
+
+
+class TestSweep(unittest.TestCase):
+    def test_fit_recovers_tension_and_span(self):
+        pts = [(p, note(20.0, p + 40.0)) for p in (90.0, 150.0, 210.0)]
+        fit = belt_dsp.fit_span(pts, MASS)
+        self.assertTrue(fit["ok"], fit)
+        self.assertAlmostEqual(fit["tension"], 20.0, delta=0.2)
+        self.assertAlmostEqual(fit["p0"], -40.0, delta=0.5)
+        # the span on the far side of the carriage shrinks as the axis grows
+        pts = [(p, note(20.0, 330.0 - p)) for p in (90.0, 150.0, 210.0)]
+        fit = belt_dsp.fit_span(pts, MASS)
+        self.assertTrue(fit["ok"], fit)
+        self.assertAlmostEqual(fit["p0"], 330.0, delta=0.5)
+        self.assertAlmostEqual(fit["tension"], 20.0, delta=0.2)
+
+    def test_fit_rejects_what_is_not_a_belt(self):
+        still = belt_dsp.fit_span([(90, 132.0), (150, 132.4), (210, 131.8)], MASS)
+        self.assertFalse(still["ok"])
+        self.assertIn("not this belt", still["note"])
+        pts = [(p, note(20.0, p + 40.0)) for p in (90.0, 150.0, 210.0)]
+        pts[1] = (150.0, 2 * pts[1][1])             # the octave at one position
+        self.assertFalse(belt_dsp.fit_span(pts, MASS)["ok"])
+        self.assertFalse(belt_dsp.fit_span(pts[:1], MASS)["ok"])
+
+    def test_sweep_session(self):
+        p, s = ready(groups=[("X", ["X1", "X2"]), ("Y", ["Y1", "Y2"])],
+                     axes=["x", "y"], mass=MASS)
+        s.position = {"x": 150.0, "y": 150.0}
+        s.command("select", {"belt": "Y1"})
+        self.assertIsNone(s.belt_summary("Y1")["tension"])
+        s.command("sweep")
+        with self.assertRaises(ValueError):
+            s.command("select", {"belt": "X1"})
+        for y in (90.0, 150.0, 210.0):
+            s.position["y"] = y
+            for _ in range(3):
+                p.pluck(note(14.0, y + 55.0))
+                run(p, s, 1.2)
+        sw = s.status()["sweep"]
+        self.assertEqual([q["n"] for q in sw["points"]], [3, 3, 3])
+        self.assertTrue(sw["fit"]["ok"], sw["fit"])
+        self.assertAlmostEqual(sw["fit"]["tension"], 14.0, delta=0.7)
+        self.assertEqual(s.belt_summary("Y1")["n"], 0)     # sweep plucks are not readings
+        s.command("sweep_done")
+        s.position["y"] = 150.0
+        for _ in range(3):
+            p.pluck(note(14.0, 205.0))
+            run(p, s, 1.2)
+        b = s.belt_summary("Y1")
+        self.assertTrue(b["measured"])
+        self.assertAlmostEqual(b["span"], 205.0, delta=4.0)
+        self.assertAlmostEqual(b["tension"], 14.0, delta=0.8)
+        # a reading only counts where it was taken
+        s.position["y"] = 100.0
+        b = s.belt_summary("Y1")
+        self.assertEqual((b["n"], b["elsewhere"], b["state"]), (0, 3, "empty"))
+        s.start()                                   # geometry outlives a restart
+        self.assertIn("Y1", s.geometry)
+
+    def test_no_axis_no_sweep(self):
+        s = belt_dsp.Session()
+        with self.assertRaises(ValueError):
+            s.command("sweep")
+
+
 if __name__ == "__main__":
     unittest.main()

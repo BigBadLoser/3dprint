@@ -115,7 +115,7 @@ class Printer:
         self.objects = {
             "gcode": types.SimpleNamespace(
                 register_command=lambda n, f, desc=None: p.commands.__setitem__(n, f),
-                run_script=lambda s: p.commands[s](p.gcmd())),
+                run_script=lambda s: p.script(s)),
             "webhooks": types.SimpleNamespace(
                 register_endpoint=lambda n, f: p.endpoints.__setitem__(n, f)),
             "print_stats": types.SimpleNamespace(
@@ -126,6 +126,7 @@ class Printer:
                 get_status=lambda t: {"homed_axes": p.homed,
                                       "axis_minimum": (0, 0, 0), "axis_maximum": (300, 300, 250)},
                 manual_move=lambda pos, speed: p.moves.append((pos, speed)),
+                get_position=lambda: p.position(),
                 wait_moves=lambda: None),
             "resonance_tester": types.SimpleNamespace(accel_chips=[("xy", self.chip)]),
         }
@@ -133,8 +134,20 @@ class Printer:
         self.tuner = belt_tuner.load_config(Config(self, opts))
         self.events["klippy:connect"]()
 
-    def gcmd(self):
-        return types.SimpleNamespace(respond_info=self.said.append)
+    def position(self):
+        pos = [150.0, 150.0, 10.0, 0.0]
+        for target, _ in self.moves:
+            pos[:3] = [v if t is None else t for t, v in zip(target, pos)]
+        return pos
+
+    def gcmd(self, params=None):
+        return types.SimpleNamespace(
+            respond_info=self.said.append, get=lambda k: params[k],
+            get_float=lambda k: float(params[k]))
+
+    def script(self, s):
+        words = s.split()
+        self.commands[words[0]](self.gcmd(dict(w.split("=") for w in words[1:])))
 
     def get_reactor(self):
         return self.reactor
@@ -215,6 +228,27 @@ class TestPlugin(unittest.TestCase):
             Printer(belts="A, A")
         with self.assertRaises(Error):
             Printer(belts="\n  A, B\n  C, D", target="110, 96, 80")
+
+    def test_sweep_moves_only_the_belt_axis(self):
+        p = Printer(belts="\n  X: X front, X rear\n  Y: Y left, Y right")
+        st = p.web()
+        self.assertEqual(st["sweep_positions"], [[90.0, 150.0, 210.0]] * 2)
+        self.assertEqual([g["axis"] for g in st["groups"]], ["x", "y"])
+        p.web("start")
+        p.web("select", {"belt": "Y left"})
+        p.web("sweep")
+        st = p.web("move", {"pos": 210.0})
+        self.assertEqual(p.moves, [([None, 210.0, None], 100.0)])
+        self.assertEqual(st["sweep"]["pos"], 210.0)
+        with self.assertRaises(Error):
+            p.web("move", {"pos": 400.0})                   # off the axis
+        p.state = "printing"
+        with self.assertRaises(Error):
+            p.web("move", {"pos": 100.0})
+        self.assertEqual(len(p.moves), 1)
+        self.assertEqual(Printer().web()["sweep_positions"], [None])
+        with self.assertRaises(Error):
+            Printer().web("move", {"pos": 100.0})
 
     def test_refuses_during_print(self):
         p = Printer()
