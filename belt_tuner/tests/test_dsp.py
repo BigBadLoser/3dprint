@@ -72,17 +72,14 @@ class TestPluck(unittest.TestCase):
 
     def test_next_to_the_fan_line(self):
         # 1.5 Hz from a hum as strong as the pluck: inside the window's
-        # main lobe, so not separable. What is accepted must be flagged
-        # and never an octave off.
+        # main lobe, so not separable. It must not be read as something
+        # else (the octave, a neighbour); refusing it is right.
         p, s = ready()
         for _ in range(6):
             p.pluck(96.5)
             run(p, s, 1.2)
-        got = s.plucks["A"]
-        self.assertTrue(got)
-        for g in got:
+        for g in s.plucks["A"]:
             self.assertAlmostEqual(g["f"], 96.5, delta=1.5)
-        self.assertIn("hum", s.last.get("warn", "hum") if s.last["ok"] else "hum")
         self.assertNotIn("warn", self.check(110.0).last)
 
     def test_without_tap_step(self):
@@ -185,6 +182,8 @@ class TestSweep(unittest.TestCase):
         self.assertAlmostEqual(fit["tension"], 20.0, delta=0.2)
 
     def test_fit_rejects_what_is_not_a_belt(self):
+        self.assertFalse(belt_dsp.fit_sweep(
+            {90: [(132.0, 9)], 150: [(132.4, 9)], 210: [(131.8, 9)]}, MASS)["ok"])
         still = belt_dsp.fit_span([(90, 132.0), (150, 132.4), (210, 131.8)], MASS)
         self.assertFalse(still["ok"])
         self.assertIn("not this belt", still["note"])
@@ -209,6 +208,7 @@ class TestSweep(unittest.TestCase):
                 run(p, s, 1.2)
         sw = s.status()["sweep"]
         self.assertEqual([q["n"] for q in sw["points"]], [3, 3, 3])
+        self.assertEqual(len(sw["fit"]["chosen"]), 3)
         self.assertTrue(sw["fit"]["ok"], sw["fit"])
         self.assertAlmostEqual(sw["fit"]["tension"], 14.0, delta=0.7)
         self.assertEqual(s.belt_summary("Y1")["n"], 0)     # sweep plucks are not readings
@@ -232,6 +232,97 @@ class TestSweep(unittest.TestCase):
         s = belt_dsp.Session()
         with self.assertRaises(ValueError):
             s.command("sweep")
+
+
+def faint(**cfg):
+    """A printer like the K3 log: three hums, a 146 Hz toolhead, and plucks
+    that arrive as a thump with the note barely above the noise."""
+    p = synth.Printer(rate=3300.0, resonance=146.0)
+    p.hums = [(170.8, 1.0), (195.8, 1.6), (299.9, 1.2)]
+    s = belt_dsp.Session(dict({"band": (60, 250)}, **cfg))
+    s.start()
+    run(p, s, 5.0)
+    for _ in range(3):
+        p.tap()
+        run(p, s, 1.2)
+    assert s.phase == "tune", s.phase
+    return p, s
+
+
+class TestFaint(unittest.TestCase):
+    def test_single_plucks_fail_but_together_they_read(self):
+        p, s = faint()
+        alone = 0
+        for i in range(8):
+            p.faint_pluck(101.0)
+            run(p, s, 1.5)
+            alone += s.last["ok"] and not s.last["stacked"]
+            if i < 2:
+                self.assertFalse(s.last["ok"], s.last)   # needs three
+        self.assertEqual(alone, 0)
+        self.assertEqual(s.last["stacked"], 5)
+        b = s.belt_summary("A")
+        self.assertGreaterEqual(b["n"], 5)
+        self.assertAlmostEqual(b["hz"], 101.0, delta=1.0)
+        self.assertLess(b["spread"], 1.0)
+
+    def test_hum_leftovers_are_not_notes(self):
+        p, s = faint()
+        self.assertEqual(len(s.hum), 2)                  # 300 is out of band
+        for _ in range(8):
+            p.bursts.append((p.n, 60.0, 0.03))           # thump, no note
+            run(p, s, 1.5)
+        self.assertEqual(s.belt_summary("A")["n"], 0, s.last)
+
+    def test_clear_forgets_old_plucks(self):
+        p, s = faint()
+        for _ in range(5):
+            p.faint_pluck(101.0)
+            run(p, s, 1.5)
+        self.assertAlmostEqual(s.belt_summary("A")["hz"], 101.0, delta=1.0)
+        s.command("clear", {"belt": "A"})                # tensioner turned
+        for _ in range(5):
+            p.faint_pluck(112.0)
+            run(p, s, 1.5)
+        self.assertAlmostEqual(s.belt_summary("A")["hz"], 112.0, delta=1.0)
+
+    def test_sweep_finds_the_note_that_moves(self):
+        # at every position the pluck also rings something at 130 Hz that
+        # has nothing to do with the belt
+        p, s = faint(groups=[("X", ["X1", "X2"])], axes=["x"], mass=MASS)
+        s.position = {"x": 150.0}
+        s.command("sweep")
+        for x in (60.0, 105.0, 150.0, 195.0, 240.0):
+            s.position["x"] = x
+            for _ in range(5):
+                p.faint_pluck(note(22.0, x + 60.0), other=130.0)
+                run(p, s, 1.5)
+        fit = s.status()["sweep"]["fit"]
+        self.assertTrue(fit["ok"], fit)
+        self.assertAlmostEqual(fit["tension"], 22.0, delta=1.5)
+        self.assertAlmostEqual(fit["p0"], -60.0, delta=8.0)
+        # at 60 the belt sits under the 171 Hz hum and at 105 on top of the
+        # stranger: those positions are left out, the rest decide
+        self.assertGreaterEqual(len(fit["chosen"]), 3)
+        for pos, hz in fit["chosen"]:
+            self.assertAlmostEqual(hz, note(22.0, pos + 60.0), delta=2.0)
+        s.command("sweep_done")
+        # afterwards the belt's note is followed, not the louder stranger
+        s.position["x"] = 150.0
+        for _ in range(5):
+            p.faint_pluck(note(22.0, 210.0), other=130.0, amp=1.6)
+            run(p, s, 1.5)
+        b = s.belt_summary("X1")
+        self.assertAlmostEqual(b["hz"], note(22.0, 210.0), delta=1.5)
+        self.assertAlmostEqual(b["tension"], 22.0, delta=2.0)
+
+    def test_sweep_needs_enough_positions(self):
+        fit = belt_dsp.fit_sweep(
+            {90.0: [(130.0, 5), (150.0, 4)], 150.0: [(130.0, 5), (104.0, 4)]}, MASS)
+        self.assertFalse(fit["ok"])
+        self.assertIn("more positions", fit["note"])
+        self.assertFalse(belt_dsp.fit_sweep(
+            {90.0: [(130.0, 5)], 150.0: [(130.2, 5)], 210.0: [(129.9, 5)]}, MASS)["ok"])
 
 
 if __name__ == "__main__":

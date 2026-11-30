@@ -110,7 +110,7 @@ canvas { width: 100%; height: 110px; display: block; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
 .hint { color: var(--dim); font-size: 14px; margin: 0 0 10px; }
 .hint.ok { color: var(--ok); } .hint.off { color: var(--off); }
-.stops { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 8px; }
+.stops { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; }
 .stops button { padding: 8px 6px; line-height: 1.25; border-width: 2px; }
 .stops button.now { border-color: var(--accent); }
 .stops button small { display: block; color: var(--dim); font-size: 12px; }
@@ -342,14 +342,22 @@ canvas { width: 100%; height: 110px; display: block; }
     if (!L) {
       $("hz").textContent = "—"; v.className = "verdict"; v.textContent = "Pluck " + (s.belt.length > 2 ? "the " + s.belt + " belt" : "belt " + s.belt);
       $("note").textContent = "Pull the middle of the span sideways and let go.";
-    } else if (!L.ok) {
-      $("hz").textContent = "—"; v.className = "verdict bad"; v.textContent = "Not counted";
-      $("note").textContent = L.note.charAt(0).toUpperCase() + L.note.slice(1) + ".";
     } else if (L.sweep && s.sweep) {
+      // in a sweep every pluck is kept; which note is the belt is settled
+      // by the fit, not pluck by pluck
       var here = s.sweep.points.filter(function (p) { return Math.abs(p.pos - s.sweep.pos) < 0.5; })[0];
-      $("hz").textContent = fmt(L.f); v.className = "verdict";
-      v.textContent = "Recorded at " + s.sweep.axis.toUpperCase() + " " + fmt(s.sweep.pos, 0);
-      $("note").textContent = here && here.n >= 3 ? "Enough here. Move to another position below." : "Pluck " + (3 - (here ? here.n : 0)) + " more at this position.";
+      var hn = here ? here.n : 0, heard = here && here.notes.length;
+      $("hz").textContent = here && here.hz != null ? fmt(here.hz) : "—"; v.className = "verdict";
+      v.textContent = "Recorded at " + s.sweep.axis.toUpperCase() + " " + fmt(s.sweep.pos, 0) + " · pluck " + hn;
+      $("note").textContent = heard && hn >= 3 ? "Heard " + here.notes.map(function (n) { return n.toFixed(0); }).join(", ") + " Hz here. Move to another position below."
+        : hn >= 5 ? "Nothing clear here yet. Pluck a few more, or move on."
+        : "Pluck " + ((heard ? 3 : 5) - hn) + " more at this position.";
+    } else if (!L.ok) {
+      var faint = L.note.indexOf("too quiet alone") === 0 && L.note.indexOf("together") < 0;
+      $("hz").textContent = "—"; v.className = "verdict" + (faint ? "" : " bad");
+      v.textContent = faint ? "Faint: keep plucking" : "Not counted";
+      $("note").textContent = faint ? "One pluck alone is too quiet here, so the tuner reads the last few together. Three are needed."
+        : L.note.charAt(0).toUpperCase() + L.note.slice(1) + ".";
     } else {
       var lb = s.belts.filter(function (b) { return b.name === L.belt; })[0];
       var d = L.f - (lb ? lb.target : s.target);
@@ -357,12 +365,13 @@ canvas { width: 100%; height: 110px; display: block; }
       if (Math.abs(d) <= s.tolerance) { v.className = "verdict ok"; v.textContent = "On target"; }
       else { v.className = "verdict off"; v.textContent = (d < 0 ? "Tighten " : "Loosen ") + L.belt + " · " + signed(d) + " Hz"; }
       $("note").textContent = L.warn ? L.warn.charAt(0).toUpperCase() + L.warn.slice(1) + "."
+        : L.stacked ? "Read from the last " + L.stacked + " plucks together. After turning the tensioner, press Clear belt."
         : sel && sel.n < 3 ? "Pluck " + (3 - sel.n) + " more to settle the reading." : "";
     }
-    $("big").className = "big num" + (L && L.ok ? "" : " none");
+    $("big").className = "big num" + ($("hz").textContent !== "—" ? "" : " none");
     // what the judge saw, so a rejected pluck can be reported exactly
     $("diag").textContent = L && L.f != null
-      ? (L.ok ? "" : "heard " + fmt(L.f) + " Hz · ") + "strength " + fmt(L.snr, 0) + " · clarity " + fmt(L.clarity, 2) + " · ring " + fmt(L.ring, 2) + " s" : "";
+      ? (L.ok || L.sweep ? "" : "heard " + fmt(L.f) + " Hz · ") + "strength " + fmt(L.snr, 0) + " · clarity " + fmt(L.clarity, 2) + " · ring " + fmt(L.ring, 2) + " s" : "";
     var w = span(s), z = $("zone");
     z.style.left = pos(s, s.target - s.tolerance); z.style.right = "calc(100% - " + pos(s, s.target + s.tolerance) + ")";
     $("s-lo").textContent = fmt(s.target - w, 0); $("s-mid").textContent = fmt(s.target); $("s-hi").textContent = fmt(s.target + w, 0);
@@ -460,7 +469,7 @@ canvas { width: 100%; height: 110px; display: block; }
       var el = stops.children[i], pt = sw.points.filter(function (x) { return Math.abs(x.pos - p) < 0.5; })[0];
       el.className = Math.abs(p - sw.pos) < 0.5 ? "now" : "";
       el.firstChild.textContent = AX + " " + fmt(p, 0);
-      el.lastChild.textContent = pt ? fmt(pt.hz) + " Hz · " + pt.n : "not yet";
+      el.lastChild.textContent = pt ? (pt.hz != null ? fmt(pt.hz, 0) + " Hz · " : "") + pt.n + (pt.n === 1 ? " pluck" : " plucks") : "not yet";
     });
     $("sweep-go").textContent = "Start over";
     $("sweep-end").textContent = sw.fit.ok ? "Save and park" : "Cancel and park";

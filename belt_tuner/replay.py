@@ -90,7 +90,8 @@ def main():
         s.Pn = d["Pn"] if "Pn" in d else None
         s.Hn = d["Hn"] if "Hn" in d else None
         if s.Pn is not None:
-            s.hum = s._lines(s._freqs(), s.Pn)
+            s.floor = s._floor(s._freqs(), s.Pn)
+            s.hum = s._lines(s._freqs(), s.Pn / s.floor)
         pre = int(0.1 * s.rate) + int(s.cfg["skip"] * s.rate)
         for i, phase in enumerate(d["phases"]):
             if str(phase) != "tune":

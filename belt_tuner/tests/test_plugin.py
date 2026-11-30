@@ -220,7 +220,7 @@ class TestPlugin(unittest.TestCase):
         p.run(5.0)
         p.web("phase", {"phase": "tune"})
         for name, hz in (("X front", 110.0), ("X rear", 110.2),
-                         ("Y left", 88.1), ("Y right", 91.0)):
+                         ("Y left", 88.1), ("Y right", 80.0)):
             p.web("select", {"belt": name})
             for _ in range(3):
                 p.chip.sim.pluck(hz)
@@ -228,12 +228,12 @@ class TestPlugin(unittest.TestCase):
         st = p.web()
         self.assertEqual([g["matched"] for g in st["groups"]], [True, False])
         self.assertFalse(st["matched"])
-        self.assertEqual(st["belts"][3]["state"], "high")
+        self.assertEqual(st["belts"][3]["state"], "low")
         self.assertEqual(st["target"], 88)                  # the selected group's
-        st = p.web("set", {"target": 91})                   # moves Y only
-        self.assertEqual([g["target"] for g in st["groups"]], [110, 91])
+        st = p.web("set", {"target": 80})                   # moves Y only
+        self.assertEqual([g["target"] for g in st["groups"]], [110, 80])
         self.assertEqual(st["belts"][3]["state"], "ok")
-        self.assertIn("110.0 / 91.0", (p.web("stop"), p.said[-1])[1])
+        self.assertIn("110.0 / 80.0", (p.web("stop"), p.said[-1])[1])
         with self.assertRaises(Error):
             Printer(belts="A, A")
         with self.assertRaises(Error):
@@ -242,7 +242,7 @@ class TestPlugin(unittest.TestCase):
     def test_sweep_moves_only_the_belt_axis(self):
         p = Printer(belts="\n  X: X front, X rear\n  Y: Y left, Y right")
         st = p.web()
-        self.assertEqual(st["sweep_positions"], [[90.0, 150.0, 210.0]] * 2)
+        self.assertEqual(st["sweep_positions"], [[60.0, 105.0, 150.0, 195.0, 240.0]] * 2)
         self.assertEqual([g["axis"] for g in st["groups"]], ["x", "y"])
         p.web("start")
         p.web("select", {"belt": "Y left"})

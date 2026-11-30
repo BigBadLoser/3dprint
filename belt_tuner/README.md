@@ -42,7 +42,7 @@ group of belts (see Printer layouts), it uses it:
 
 1. Select a belt and press **Measure span**.
 2. Press each position button (the printer moves that one axis) and pluck
-   three times at each.
+   three times at each (five where the signal is faint).
 3. The tuner fits the line 1/f against position.
 
 A note that stays put wherever the axis stands is the printer ringing, not
@@ -62,6 +62,31 @@ same rail), so matching a pair in Hz works at any position.
 Where along the span you pluck does not change the note, only its overtones:
 pluck near the middle and gently. Mid-span plucks carry the least of the
 octave, which is what the judge is most easily fooled by.
+
+## Faint signals
+
+On some printers the belt is a long way from the accelerometer (on the K3
+the belts run along the frame and the Beacon sits on the toolhead). A pluck
+then arrives as a short thump with the note barely above the noise, and no
+single pluck can be read. The tuner handles this without being told:
+
+- When a pluck alone is too faint, the last three to five plucks of that
+  belt at that position are read together. Noise and one-off knocks differ
+  from pluck to pluck; the belt's note is in all of them. The page says
+  "read from N plucks together". **After turning the tensioner press Clear
+  belt**, or the old note lingers in the next few readings.
+- No note is read within a few Hz of a steady hum line unless it is far
+  stronger than the hum: what is left of a hum after subtraction looks just
+  like a faint note.
+- Several things can ring faintly at once. The span sweep keeps every
+  plausible note at each position and picks the set that follows the span;
+  with faint signals give it five plucks at each of the five positions.
+  After a sweep, the tuner follows that belt's note and ignores the others.
+
+What helps most is physical: park the toolhead right next to the belt being
+plucked (for a side belt, the other axis at that end), switch off fans that
+show up as hum lines, and shorten `window` to about twice the time the note
+actually rings (the log's `ring=` values; `window: 0.3` on the K3).
 
 ## Install
 
@@ -95,11 +120,13 @@ client (the usual LAN setup).
     #sweep_axes:          per group, the axis that changes the span ("x, y");
     #                     default: from group names starting X or Y, or y
     #                     for the single group of a CoreXY
-    #sweep_positions: 0.3, 0.5, 0.7     fractions of that axis' travel
+    #sweep_positions: 0.2, 0.35, 0.5, 0.65, 0.8   fractions of its travel
     #park_position:       x, y[, z]; default is the centre of X and Y
     #park_speed: 100
     #span: 0              mm of free belt plucked; with it tension is shown in N
     #belt_mass: 0.0084    kg/m (GT2 6 mm 0.0084, 9 mm 0.0126)
+    #min_stack: 1.5       faint plucks read together: how strong their
+    #                     common note must be
     #min_snr: 20          the pluck judge: how far the note must stand above
     #min_clarity: 0.25    the background, what share of the ringing it must
     #min_ring: 0.04       be, and how long (s) it must ring

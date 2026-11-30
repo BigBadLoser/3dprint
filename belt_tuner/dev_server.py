@@ -48,13 +48,14 @@ TRAVEL = 300.0
 
 
 class Sim:
-    def __init__(self, kind="k3"):
+    def __init__(self, kind="k3", faint=False):
+        self.faint = faint
         self.lock = threading.Lock()
         self.kind = PRINTERS[kind]
         self.session = belt_dsp.Session(
             {k: self.kind[k] for k in ("groups", "axes", "target", "mass")})
         self.session.position = {"x": TRAVEL / 2, "y": TRAVEL / 2}
-        self.printer = synth.Printer()
+        self.printer = self._printer(1)
         self.true = dict(self.kind["tension"])
         self.homed = True
         threading.Thread(target=self._run, daemon=True).start()
@@ -75,10 +76,20 @@ class Sim:
         st["machine"] = {"homed": self.homed, "motors": self.homed,
                          "printing": False}
         st["error"] = None
-        st["sweep_positions"] = [[round(f * TRAVEL, 1) for f in (0.3, 0.5, 0.7)]
+        st["sweep_positions"] = [[round(f * TRAVEL, 1) for f in (0.2, 0.35, 0.5, 0.65, 0.8)]
                                  for _ in self.kind["groups"]]
         st["dev"] = {"true": {b: round(self.note(b), 1) for b in self.true}}
         return st
+
+    def _printer(self, seed):
+        if not self.faint:
+            return synth.Printer(seed=seed)
+        # what the K3's Beacon hears: three steady hums, and plucks that
+        # arrive as a thump with the note barely above the noise, next to
+        # another faint note that is not the belt
+        p = synth.Printer(rate=3300.0, resonance=146.0, seed=seed)
+        p.hums = [(170.8, 1.0), (195.8, 1.6), (299.9, 1.2)]
+        return p
 
     def note(self, belt):
         s = self.session
@@ -88,7 +99,7 @@ class Sim:
     def command(self, cmd, args):
         s = self.session
         if cmd == "start":
-            self.printer = synth.Printer(seed=int(time.time()))
+            self.printer = self._printer(int(time.time()))
             self.true = dict(self.kind["tension"])
             s.start()
         elif cmd == "stop":
@@ -103,7 +114,10 @@ class Sim:
         elif cmd == "dev_knock":
             self.printer.knock()
         elif cmd == "dev_pluck":
-            self.printer.pluck(self.note(s.belt))
+            if self.faint:
+                self.printer.faint_pluck(self.note(s.belt), other=130.0)
+            else:
+                self.printer.pluck(self.note(s.belt))
         elif cmd == "dev_turn":
             # tension goes with the square of the note
             k = 1 + float(args["hz"]) / self.note(s.belt)
@@ -165,8 +179,10 @@ def main():
     ap.add_argument("--bind", default="127.0.0.1")
     ap.add_argument("--printer", choices=sorted(PRINTERS), default="k3",
                     help="belt layout to simulate")
+    ap.add_argument("--faint", action="store_true",
+                    help="plucks barely reach the accelerometer (as on the K3)")
     a = ap.parse_args()
-    Handler.sim = Sim(a.printer)
+    Handler.sim = Sim(a.printer, a.faint)
     srv = ThreadingHTTPServer((a.bind, a.port), Handler)
     print("belt tuner simulator: http://%s:%d/server/belt_tuner" % (a.bind, a.port))
     srv.serve_forever()

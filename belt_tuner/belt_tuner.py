@@ -17,13 +17,15 @@
 #                         span: "x, y". Default: the group's name if it
 #                         starts with X or Y; y for the single group of a
 #                         CoreXY; else none (no span sweep)
-#   #sweep_positions: 0.3, 0.5, 0.7
+#   #sweep_positions: 0.2, 0.35, 0.5, 0.65, 0.8
 #                         where along that axis the sweep plucks, as
 #                         fractions of its travel
 #   #park_position:       x, y[, z] for the Park button (default: bed centre)
 #   #park_speed: 100
 #   #span: 0              mm of free belt plucked; with it tension is shown
 #   #belt_mass: 0.0084    kg/m (GT2 6 mm 0.0084, 9 mm 0.0126)
+#   #min_stack: 1.5       where one pluck is too faint, the last few are read
+#                         together; their common note must be this strong
 #   #min_snr: 20          the pluck judge: a pluck counts when its note is
 #   #min_clarity: 0.25    this far above the background, makes up this share
 #   #min_ring: 0.04       of the ringing, and rings at least this long (s).
@@ -98,7 +100,8 @@ class BeltTuner:
                     a not in ("x", "y", None) for a in axes):
                 raise config.error(
                     "belt_tuner: sweep_axes is x, y or empty, one per group")
-        self.sweep_at = config.getfloatlist("sweep_positions", (0.3, 0.5, 0.7))
+        self.sweep_at = config.getfloatlist(
+            "sweep_positions", (0.2, 0.35, 0.5, 0.65, 0.8))
         if len(self.sweep_at) < 2 or any(
                 not 0.02 <= v <= 0.98 for v in self.sweep_at):
             raise config.error(
@@ -158,6 +161,7 @@ class BeltTuner:
             "mass": config.getfloat("belt_mass", 0.0084, above=0.0),
             # the pluck judge; defaults live in belt_dsp.py
             "min_snr": config.getfloat("min_snr", D["min_snr"], above=0.0),
+            "min_stack": config.getfloat("min_stack", D["min_stack"], above=1.0),
             "min_clarity": config.getfloat("min_clarity", D["min_clarity"],
                                            minval=0.0, maxval=1.0),
             "min_ring": config.getfloat("min_ring", D["min_ring"], minval=0.0),

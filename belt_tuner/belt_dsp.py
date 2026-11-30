@@ -40,12 +40,14 @@ DEFAULTS = {
     "groups": None,         # [(name, [belts])]: belts that must match each
                             # other, e.g. the two X and the two Y belts of a
                             # cross gantry. None = all belts are one group
-    "window": 0.5,          # s of ringing analysed per pluck
-    "skip": 0.08,           # s ignored after the finger lets go
+    "window": 0.4,          # s of ringing analysed per pluck
+    "skip": 0.06,           # s ignored after the finger lets go
     "thresh": 8.0,          # onset = band power this many times the floor
     "noise_time": 3.0,      # s of hands-off recording
     "taps": 3,              # taps wanted before tuning
     "min_snr": 20.0,        # peak power over background for a valid pluck
+    "min_stack": 1.5,       # the same, for five faint plucks read together
+                            # (fewer plucks need proportionally more)
     "min_clarity": 0.25,    # share of the ringing that is the note itself
     "min_ring": 0.04,       # s, shorter ringing is a knock, not a string
     "span": 0.0,            # mm free span, 0 = no tension estimate (a
@@ -63,8 +65,14 @@ TAP_WEIGHT = 0.5    # exponent applied to the tap response when whitening
 MAX_PLUCKS = 40     # per belt
 RECENT = 5          # plucks behind the displayed value
 SAME_POS = 0.5      # mm: plucks this close in position belong together
+STACK = 5           # plucks read together when one alone is too faint
+STACK_MIN = 3
+HUM_GUARD = 3.0     # Hz either side of a steady line where no note is read
+HUM_BEAT = 10.0     # unless it is this many times the line itself
+TRACK = 0.12        # a belt's next note is looked for this close to its last
+SWEEP_PEAKS = 4     # candidate notes kept per sweep position
 SWEEP_MOVE = 0.03   # a belt note changes at least this much over a sweep
-SWEEP_FIT = 0.015   # and follows the 1/L line this closely
+SWEEP_FIT = 0.02   # and follows the 1/L line this closely
 
 
 def fit_span(points, mass):
@@ -119,6 +127,65 @@ def _smooth(v, n):
     return np.convolve(v, k, mode="same")
 
 
+def fit_sweep(notes, mass):
+    """notes: {position mm: [(Hz, strength)]}, every plausible note heard at
+    each position. Several things ring when a belt is plucked, and at some
+    positions the belt's own note is hidden (under a hum, or too faint).
+    The belt is the note that follows the span: every pair of notes at two
+    positions proposes a span, and the proposal that the most positions
+    agree with wins."""
+    pos = sorted(notes)
+    out = {"ok": False, "p0": None, "tension": None, "err": None,
+           "chosen": [], "chosen_at": {}}
+    if len(pos) < 2:
+        out["note"] = "pluck at more positions"
+        return out
+    if all(len(notes[p]) == 1 for p in pos) and len(pos) == 2:
+        out.update(fit_span([(p, notes[p][0][0]) for p in pos], mass))
+        out["chosen"] = [(p, notes[p][0][0]) for p in pos]
+        out["chosen_at"] = dict(out["chosen"])
+        return out
+    found = []
+    for i, pa in enumerate(pos):
+        for pb in pos[i + 1:]:
+            for fa, _ in notes[pa]:
+                for fb, _ in notes[pb]:
+                    if abs(fa - fb) < SWEEP_MOVE * fa:
+                        continue
+                    slope = (1.0 / fb - 1.0 / fa) / (pb - pa)
+                    p0 = pa - 1.0 / (fa * slope)
+                    if pos[0] - 5 < p0 < pos[-1] + 5:
+                        continue
+                    line = []
+                    for p in pos:
+                        want = 1.0 / (slope * (p - p0))
+                        hz = min((n[0] for n in notes[p]),
+                                 key=lambda v: abs(v - want))
+                        if abs(hz - want) <= SWEEP_FIT * want:
+                            line.append((p, hz))
+                    if len(line) >= 3:
+                        fit = fit_span(line, mass)
+                        if fit["ok"]:
+                            found.append((-len(line), fit["err"], line, fit))
+    if not found:
+        out["note"] = ("no note follows the span yet: pluck at more"
+                       " positions (the belt may be hidden or too faint at some)")
+        return out
+    found.sort(key=lambda g: g[:2])
+    n, err, line, fit = found[0]
+    rivals = [g for g in found[1:] if g[0] == n and any(
+        abs(dict(g[2]).get(p, hz) - hz) > 0.02 * hz for p, hz in line)]
+    fit["chosen"] = line
+    fit["chosen_at"] = dict(line)
+    if rivals and len(line) < 4:
+        fit["ok"] = False
+        fit["note"] = ("more than one note fits a span so far: pluck at"
+                       " another position to tell them apart")
+    elif len(line) < len(pos):
+        fit["note"] += "; %d of %d positions agree" % (len(line), len(pos))
+    return fit
+
+
 class Session:
     def __init__(self, cfg=None):
         c = dict(DEFAULTS)
@@ -171,6 +238,7 @@ class Session:
     def _reset_results(self):
         self.phase = "noise"
         self.Pn = None              # standstill spectrum
+        self.floor = None           # its broadband level
         self.tap_sum = None
         self.tap_count = 0
         self.Hn = None              # normalised tap response
@@ -180,7 +248,9 @@ class Session:
         self.plucks = {b: [] for b in self.cfg["belts"]}
         self.last = None
         self.clips = []
-        self.sweep = None           # {"belt", "points": {pos: [Hz]}}
+        self.sweep = None           # {"belt", "points": {pos: {n, notes}}}
+        self.stacks = {}            # (belt, pos) -> recent whitened spectra
+        self.track = {}             # belt -> where its note was last read
 
     def start(self):
         self._reset_stream()
@@ -258,27 +328,36 @@ class Session:
                 if name not in self.plucks:
                     raise ValueError("unknown belt %r" % name)
                 self.plucks[name] = []
+                self.track.pop(name, None)
+                for k in [k for k in self.stacks if k[0] == name]:
+                    del self.stacks[k]
         elif cmd == "undo":
             if self.sweep:
-                pts = self.sweep["points"].get(self._pos_key(self.belt))
-                if pts:
-                    pts.pop()
+                # start this position again
+                self.sweep["points"].pop(self._pos_key(self.belt), None)
+                self.stacks.pop((self.belt, self._pos_key(self.belt)), None)
+                self.sweep["fit"] = None
             elif self.plucks[self.belt]:
                 self.plucks[self.belt].pop()
         elif cmd == "sweep":
             if self.pos(self.belt) is None:
                 raise ValueError("no axis is known to change this belt's span")
-            self.sweep = {"belt": self.belt, "points": {}}
+            self.sweep = {"belt": self.belt, "points": {}, "fit": None}
+            for k in [k for k in self.stacks if k[0] == self.belt]:
+                del self.stacks[k]
         elif cmd == "sweep_done":
             if self.sweep:
                 fit = self._sweep_fit()
+                b = self.sweep["belt"]
                 self.say("sweep %s points %s fit %s" % (
-                    self.sweep["belt"],
-                    sorted((p, [round(v, 1) for v in fs])
-                           for p, fs in self.sweep["points"].items()), fit))
+                    b, sorted((p, pt["n"], pt["notes"])
+                              for p, pt in self.sweep["points"].items()), fit))
                 if fit["ok"]:
-                    self.geometry[self.sweep["belt"]] = fit["p0"]
-                    self.plucks[self.sweep["belt"]] = []
+                    self.geometry[b] = fit["p0"]
+                    self.plucks[b] = []
+                    # the belt's note is now known at every position
+                    p, hz = fit["chosen"][0]
+                    self.track[b] = ("k", hz * abs(p - fit["p0"]))
             self.sweep = None
         elif cmd == "set":
             if "target" in args:
@@ -354,6 +433,14 @@ class Session:
         self.win = int(r * self.cfg["window"])
         self.nfft = 1 << int(math.ceil(math.log(r / 0.2, 2)))
         self.keep = int(r * max(KEEP, self.cfg["noise_time"] + 2.0))
+        # half width (Hz) of a pure note in the analysis window: nothing
+        # closer together than this can be told apart
+        self.lobe = 2.0 / self.cfg["window"]
+        # the band's place in the spectrum is fixed here: the rate estimate
+        # keeps improving, and spectra of different plucks must line up
+        ff = self._freqs()
+        sel = np.flatnonzero((ff >= self._band()[0]) & (ff <= self._band()[1]))
+        self.i0, self.i1 = int(sel[0]), int(sel[-1]) + 1
         self.say("accelerometer %.1f Hz, nfft %d" % (r, self.nfft))
         bf = np.fft.rfftfreq(2 * self.hop, 1.0 / r)
         lo, hi = self._band()
@@ -422,7 +509,8 @@ class Session:
             return
         self.Pn = np.mean(parts, axis=0)
         f = self._freqs()
-        self.hum = self._lines(f, self.Pn)
+        self.floor = self._floor(f, self.Pn)
+        self.hum = self._lines(f, self.Pn / self.floor)
         lo, hi = self._band()
         med = float(np.median(self.Pn[(f >= lo) & (f <= hi)]))
         self.say("quiet done: level %.3g, hum %s" % (med, self.hum or "none"))
@@ -430,6 +518,18 @@ class Session:
         self.phase = "tap" if self.tap_count < self.cfg["taps"] else "tune"
         if self.phase == "tap":
             self._enter("tap")
+
+    @staticmethod
+    def _floor(f, P, step=12.0):
+        """Broadband level of a spectrum: the median of each stretch of
+        `step` Hz, joined up. Narrow lines do not move a median."""
+        edges = np.searchsorted(f, np.arange(0.0, f[-1] + step, step))
+        mid, val = [], []
+        for a, b in zip(edges[:-1], edges[1:]):
+            if b > a:
+                mid.append(f[(a + b) // 2])
+                val.append(float(np.median(P[a:b])))
+        return np.interp(f, mid, val) + 1e-30
 
     def noise_progress(self):
         if self.phase != "noise" or not self.locked:
@@ -449,7 +549,7 @@ class Session:
         for i in sel[np.argsort(-P[sel])]:
             if P[i] < factor * med or len(out) == n:
                 break
-            if all(abs(f[i] - g) > 4.0 for g in out):
+            if all(abs(f[i] - g) > self.lobe for g in out):
                 out.append(float(f[i]))
         return [round(g, 1) for g in sorted(out)]
 
@@ -466,35 +566,81 @@ class Session:
         if ev["phase"] == "tap":
             self._add_tap(seg)
             return
-        res = self.analyze(seg)
+        key = (self.belt, self.pos(self.belt) and self._pos_key(self.belt))
+        stack = self.stacks.setdefault(key, [])
+        res = self.analyze(seg, stack, None if self.sweep else self._expect())
+        stack.append(res.pop("band"))
+        del stack[:-(STACK - 1)]
         res["id"] = self.event_id
         res["belt"] = self.belt
         self.last = res
         res["sweep"] = bool(self.sweep)
         self.say("pluck #%d belt=%s pos=%s %s f=%s strength=%s clarity=%s"
-                 " ring=%s%s | %s" % (
+                 " ring=%s%s%s | %s" % (
                      self.event_id, self.belt, self.pos(self.belt),
                      "OK" if res["ok"] else "REJECTED", res["f"], res["snr"],
                      res["clarity"], res["ring"],
+                     " stacked=%d" % res["stacked"] if res["stacked"] else "",
                      " sweep" if self.sweep else "", res["note"]))
         self.say("  peaks " + " ".join("%.1f:%.2f" % (p["f"], p["a"])
                                        for p in res["peaks"])
                  + " | raw " + " ".join("%.1f:%.0f" % r for r in res["raw"]))
+        if "stack_peaks" in res:
+            self.say("  together " + " ".join(
+                "%.1f:%.1f" % p for p in res["stack_peaks"]))
         self.say("  level " + self._envelope(ev["onset"]))
         if res["spec"]:
             self.say("  spec f0=%d df=1 (0-100 = -30..0 dB): " % res["spec"]["f0"]
                      + " ".join(map(str, res["spec"]["v"])))
-        if not res["ok"]:
-            return
         if self.sweep:
-            pts = self.sweep["points"].setdefault(self._pos_key(self.belt), [])
-            pts.append(res["f"])
-            del pts[:-RECENT]
+            # keep every plausible note at this position; which of them is
+            # the belt is decided by what moves with the axis
+            if res["ok"] and not res["stacked"]:
+                notes = [(res["f"], res["snr"])]
+            else:
+                n = len(stack)
+                need = self.cfg["min_stack"] * math.sqrt(float(STACK) / max(n, 1))
+                notes = [p for p in res.get("stack_peaks", [])
+                         if n >= STACK_MIN and p[1] >= need]
+            pt = self.sweep["points"].setdefault(
+                self._pos_key(self.belt), {"n": 0, "notes": []})
+            pt["n"] += 1
+            if notes:
+                pt["notes"] = notes[:SWEEP_PEAKS]
+            self.sweep["fit"] = None
+            return
+        if not res["ok"]:
             return
         lst = self.plucks[self.belt]
         lst.append({"f": res["f"], "snr": res["snr"], "id": self.event_id,
                     "pos": self.pos(self.belt)})
         del lst[:-MAX_PLUCKS]
+        self._remember(self.belt, res["f"])
+
+    # ----- following a belt's note
+
+    def _remember(self, belt, hz):
+        p = self.pos(belt)
+        if belt in self.geometry and p is not None:
+            self.track[belt] = ("k", hz * abs(p - self.geometry[belt]))
+        else:
+            self.track[belt] = ("f", hz, p)
+
+    def _expect(self):
+        """Hz the selected belt should be near, from its last reading (and,
+        once its span is measured, from where the axis stands now)."""
+        t = self.track.get(self.belt)
+        p = self.pos(self.belt)
+        if not t:
+            return None
+        if t[0] == "k":
+            if self.belt not in self.geometry or p is None:
+                return None
+            span = abs(p - self.geometry[self.belt])
+            return t[1] / span if span > 1 else None
+        if t[2] is None or p is None or abs(t[2] - p) <= SAME_POS:
+            return t[1]
+        return None
 
     # ----- position and span
 
@@ -516,9 +662,11 @@ class Session:
                 or abs(q["pos"] - p) <= SAME_POS]
 
     def _sweep_fit(self):
-        pts = [(p, float(np.median(fs)))
-               for p, fs in self.sweep["points"].items() if len(fs) >= 2]
-        return fit_span(pts, self.cfg["mass"])
+        if self.sweep["fit"] is None:
+            self.sweep["fit"] = fit_sweep(
+                {p: pt["notes"] for p, pt in self.sweep["points"].items()
+                 if pt["notes"]}, self.cfg["mass"])
+        return self.sweep["fit"]
 
     def span(self, belt):
         """Free span (mm) at the current position: measured by a sweep, or
@@ -541,7 +689,9 @@ class Session:
         H = _smooth(H, max(1, int(4.0 / f[1])))
         med = float(np.median(H[band]))
         if med > 0:
-            self.Hn = np.clip(H / med, 0.25, 25.0)
+            # the boost where the toolhead answers weakly is kept small:
+            # it lifts noise as much as it lifts a note
+            self.Hn = np.clip(H / med, 0.5, 25.0)
             self.resonances = self._lines(f, H, factor=3.0)
             self.say("tap %d: resonances %s" % (self.tap_count, self.resonances))
             if self.tap_count == self.cfg["taps"]:
@@ -551,55 +701,68 @@ class Session:
         if self.tap_count >= self.cfg["taps"] and self.phase == "tap":
             self.phase = "tune"
 
-    def analyze(self, seg):
-        """Judge and measure one stretch of ringing."""
-        cfg = self.cfg
-        rate = self.rate
+    def _whiten(self, seg):
+        """Spectrum of a stretch of ringing in units of the standstill
+        level, with steady lines subtracted and the toolhead's own response
+        evened out. Returns f, raw P, whitened S, level, band slice."""
         f = self._freqs()
-        df = f[1]
         lo, hi = self._band()
         P = psd(seg, self.nfft)
-        sel = np.flatnonzero((f >= lo) & (f <= hi))
-        i0, i1 = sel[0], sel[-1] + 1
+        i0, i1 = self.i0, self.i1
         if self.Pn is not None:
-            # steady lines (fans, motor hum) are subtracted, not divided out:
-            # dividing would also flatten a belt note that sits next to one
-            level = float(np.median(self.Pn[i0:i1])) + 1e-30
+            # Steady lines (fans, motor hum) are subtracted, not divided
+            # out: dividing would also flatten a belt note that sits next
+            # to one. What remains is measured against the broadband
+            # standstill level around each frequency.
+            level = self.floor
             S = np.clip(P - 1.5 * self.Pn, 0, None) / level
         else:
-            level = float(np.median(P[i0:i1])) + 1e-30
+            level = np.full(len(P), float(np.median(P[i0:i1])) + 1e-30)
             S = P / level
         if self.Hn is not None:
             S = S / self.Hn ** TAP_WEIGHT
-        A = np.sqrt(S)
+        return f, P, S, level, i0, i1
 
+    def _guard(self):
+        return max(HUM_GUARD, 0.75 * self.lobe)
+
+    def _humming(self, fr, P=None, i=None):
+        """The hum line a frequency sits on, if any. A hum's power wanders,
+        so what is left of it after subtraction looks like a note; only
+        something far stronger than the hum itself is believed there."""
+        for h in self.hum:
+            if abs(h - fr) < self._guard():
+                if P is not None and P[i] > HUM_BEAT * self.Pn[i]:
+                    return None
+                return h
+        return None
+
+    def _pick(self, f, S, P, i0, i1, prefer=None):
+        """Candidate notes in a whitened spectrum, strongest first, and the
+        one taken for the belt. prefer: Hz the belt was last read at."""
+        df = f[1]
         Sb = S[i0:i1]
         loc = np.flatnonzero((Sb[1:-1] >= Sb[:-2]) & (Sb[1:-1] > Sb[2:])) + 1 + i0
-        # strongest lines before any hum or tap correction, as multiples of
-        # the standstill level: what the accelerometer plainly heard
-        raw = []
-        for i in sel[np.argsort(-P[sel])]:
-            if len(raw) == 5:
-                break
-            if all(abs(f[i] - g) > 4.0 for g, _ in raw):
-                raw.append((float(f[i]), float(P[i] / level)))
-        res = {"ok": False, "kind": "pluck", "f": None, "snr": 0.0,
-               "clarity": 0.0, "ring": 0.0, "peaks": [], "raw": raw,
-               "spec": self._spec(f, S, i0, i1)}
-        if len(loc) == 0:
-            res["note"] = "nothing in the %g-%g Hz band" % (lo, hi)
-            return res
-        loc = loc[np.argsort(-S[loc])]
-        sep = max(1, int(3.0 / df))
+        loc = [int(i) for i in loc[np.argsort(-S[loc])]
+               if not self._humming(f[i], P, i)]
+        sep = max(1, int(0.75 * self.lobe / df))
         cands = []
         for i in loc:
             if S[i] < 0.05 * S[loc[0]] or len(cands) == 6:
                 break
             if all(abs(i - j) > sep for j in cands):
-                cands.append(int(i))
+                cands.append(i)
+        if not cands:
+            return None, []
+        A = np.sqrt(S)
+        if prefer:
+            near = [i for i in cands if abs(f[i] - prefer) < TRACK * prefer
+                    and A[i] >= 0.3 * A[cands[0]]]
+            if near:
+                return min(near, key=lambda i: abs(f[i] - prefer)), cands
 
         def amp_at(fr):
-            if fr > 0.45 * rate:
+            if fr > 0.45 * self.rate:
                 return 0.0
             k = int(round(fr / df))
             w = max(1, int(0.015 * fr / df))
@@ -614,22 +777,91 @@ class Session:
                     and A[i] >= 0.25 * A[best]):
                 best = i
                 break
+        return best, cands
 
-        def refine(i):
-            a, b, c = np.log(P[i - 1:i + 2] + 1e-30)
-            den = a - 2 * b + c
-            return float(f[i] + (0.5 * (a - c) / den if den else 0.0) * df)
+    @staticmethod
+    def _refine(f, V, i):
+        a, b, c = np.log(V[i - 1:i + 2] + 1e-30)
+        den = a - 2 * b + c
+        return float(f[i] + (0.5 * (a - c) / den if den else 0.0) * f[1])
 
-        fb = refine(best)
-        E = S
-        half = max(1, int(4.0 / df))        # Hann main lobe of the window
+    def analyze(self, seg, stack=None, prefer=None):
+        """Judge and measure one stretch of ringing.
+
+        stack: whitened band spectra of the plucks before this one (same
+        belt, same position). When this pluck alone is too faint, the
+        stack and this one are averaged and read instead: noise and one-off
+        knocks differ from pluck to pluck, the belt's note does not.
+        """
+        cfg = self.cfg
+        rate = self.rate
+        f, P, S, level, i0, i1 = self._whiten(seg)
+        df = f[1]
+        lo, hi = self._band()
+        sel = np.arange(i0, i1)
+        # strongest lines before any hum or tap correction, as multiples of
+        # the standstill level: what the accelerometer plainly heard
+        raw = []
+        for i in sel[np.argsort(-P[sel])]:
+            if len(raw) == 5:
+                break
+            if all(abs(f[i] - g) > self.lobe for g, _ in raw):
+                raw.append((float(f[i]), float(P[i] / level[i])))
+        res = {"ok": False, "kind": "pluck", "f": None, "snr": 0.0,
+               "clarity": 0.0, "ring": 0.0, "peaks": [], "raw": raw,
+               "stacked": 0, "band": S[i0:i1].astype(np.float32),
+               "spec": self._spec(f, S, i0, i1)}
+        best, cands = self._pick(f, S, P, i0, i1, prefer)
+        if best is None:
+            res["note"] = "nothing in the %g-%g Hz band" % (lo, hi)
+        else:
+            self._judge(res, seg, f, P, S, i0, best, cands)
+        if res["ok"] or not stack or len(stack) + 1 < STACK_MIN:
+            return res
+
+        # too faint alone: read the plucks together
+        M = np.zeros(len(S))
+        # mean with the loudest pluck left out at each frequency: a note
+        # must be in the others too, a one-off knock is not
+        both = np.sort(np.vstack(list(stack) + [res["band"]]), axis=0)
+        M[i0:i1] = both[:-1].mean(axis=0)
+        best, cands = self._pick(f, M, None, i0, i1, prefer)
+        n = len(stack) + 1
+        need = cfg["min_stack"] * math.sqrt(float(STACK) / n)
+        res["stack_peaks"] = [(round(self._refine(f, M, i), 1),
+                               round(float(M[i]), 1)) for i in cands]
+        if best is None or M[best] < need:
+            res["note"] += "; %d plucks together show nothing either" % n
+            return res
+        fb = self._refine(f, M, best)
+        if [h for h in self.hum if abs(2 * h - fb) < 2 * self._guard()]:
+            res["note"] += "; together they show %.0f Hz, the octave of a hum" % fb
+            return res
+        res.update({
+            "ok": True, "f": round(fb, 2), "stacked": n,
+            "snr": round(float(M[best]), 1), "clarity": 0.0, "ring": 0.0,
+            "peaks": [{"f": round(self._refine(f, M, i), 1),
+                       "a": round(float(np.sqrt(M[i] / M[cands[0]])), 2)}
+                      for i in cands],
+            "spec": self._spec(f, M, i0, i1),
+            "note": "%.1f Hz, from %d plucks together" % (fb, n),
+        })
+        return res
+
+    def _judge(self, res, seg, f, P, S, i0, best, cands):
+        """Fill in what one pluck alone shows, and whether it counts."""
+        cfg = self.cfg
+        rate = self.rate
+        df = f[1]
+        fb = self._refine(f, P, best)
+        half = max(1, int(self.lobe / df))
         top = min(3 * fb + 10.0, 0.45 * rate)
         own = 0.0
         for k in (1, 2, 3):
             c = int(round(k * fb / df))
             if k * fb < top:
-                own += float(E[max(i0, c - half):c + half + 1].sum())
-        total = float(E[i0:int(top / df)].sum())
+                own += float(S[max(i0, c - half):c + half + 1].sum())
+        total = float(S[i0:int(top / df)].sum())
         m = len(seg) // 2
         pk = slice(max(1, int(round(fb / df)) - half), int(round(fb / df)) + half + 1)
         p1 = float(psd(seg[:m], self.nfft)[pk].sum())
@@ -638,36 +870,35 @@ class Session:
             ring = 9.99 if p2 > 0 else 0.0
         else:
             ring = min(9.99, (len(seg) / rate) / math.log(p1 / p2))
-
+        A = np.sqrt(S)
         res.update({
             "f": round(fb, 2),
             "snr": round(float(S[best]), 1),
             "clarity": round(own / total, 2) if total > 0 else 0.0,
             "ring": round(float(ring), 3),
-            "peaks": [{"f": round(refine(i), 1),
+            "peaks": [{"f": round(self._refine(f, P, i), 1),
                        "a": round(float(A[i] / A[cands[0]]), 2)} for i in cands],
         })
+        octave = [h for h in self.hum if abs(2 * h - fb) < 2 * self._guard()]
         if res["snr"] < cfg["min_snr"]:
-            res["note"] = "too quiet, pluck harder"
+            res["note"] = "too quiet alone"
         elif res["ring"] < cfg["min_ring"]:
             res["note"] = "died away at once: a knock, not the belt"
         elif res["clarity"] < cfg["min_clarity"]:
             res["note"] = "no clear note: a knock or two things ringing"
-        elif [h for h in self.hum if abs(2 * h - fb) < 8.0]:
+        elif octave:
             # the hum would hide this note's fundamental: f or 2f, can't say
             res["note"] = ("a steady %.0f Hz hum (fan?) hides whether this is"
                            " %.0f or %.0f Hz; switch it off"
-                           % ([h for h in self.hum if abs(2 * h - fb) < 8.0][0],
-                              fb / 2, fb))
+                           % (octave[0], fb / 2, fb))
         else:
             res["ok"] = True
             res["note"] = "%.1f Hz" % fb
-            near = [h for h in self.hum if abs(h - fb) < 4.0]
+            near = [h for h in self.hum if abs(h - fb) < self.lobe]
             if near:
                 # inside the window's main lobe the two cannot be separated
                 res["warn"] = ("a steady %.0f Hz hum (fan?) sits on this note"
                                " and can pull the reading" % near[0])
-        return res
 
     def _spec(self, f, S, i0, i1):
         """Whitened spectrum of the search band for the page: 1 Hz steps,
@@ -722,13 +953,15 @@ class Session:
         if not self.sweep:
             return None
         b = self.sweep["belt"]
+        fit = self._sweep_fit()
         return {"belt": b, "axis": self.axes[self.group_of[b]],
                 "pos": self.pos(b),
-                "points": [{"pos": p, "n": len(fs),
-                            "hz": round(float(np.median(fs)), 1)}
-                           for p, fs in sorted(self.sweep["points"].items())
-                           if fs],
-                "fit": self._sweep_fit()}
+                "points": [{"pos": p, "n": pt["n"],
+                            "hz": fit["chosen_at"].get(p) or (
+                                pt["notes"][0][0] if pt["notes"] else None),
+                            "notes": [n[0] for n in pt["notes"]]}
+                           for p, pt in sorted(self.sweep["points"].items())],
+                "fit": fit}
 
     def status(self):
         cfg = self.cfg
