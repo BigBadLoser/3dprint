@@ -131,11 +131,13 @@ class Printer:
                 manual_move=lambda pos, speed: p.moves.append((pos, speed)),
                 get_position=lambda: p.position(),
                 wait_moves=lambda: None),
-            "resonance_tester": types.SimpleNamespace(accel_chips=[("xy", self.chip)]),
+            # like the real one, it knows its chips only after its connect
+            "resonance_tester": types.SimpleNamespace(),
         }
         self.said = []
         self.tuner = belt_tuner.load_config(Config(self, opts))
         self.events["klippy:connect"]()
+        self.objects["resonance_tester"].accel_chips = [("xy", self.chip)]
 
     def position(self):
         pos = [150.0, 150.0, 10.0, 0.0]
@@ -307,6 +309,19 @@ class TestPlugin(unittest.TestCase):
         p.web("start")
         p.reactor.run(4.0)                                   # no samples at all
         self.assertIn("no data", p.web()["error"])
+
+    def test_named_chip_and_missing_chip(self):
+        with self.assertRaises(Error):              # named, but no such object
+            Printer(accel_chip="beacon")
+        p = Printer()
+        p.objects["beacon"] = p.chip
+        p.tuner.chip_name = "beacon"
+        p.web("start")
+        self.assertTrue(p.web()["active"])
+        p = Printer()
+        del p.objects["resonance_tester"]
+        with self.assertRaises(Error):
+            p.web("start")
 
     def test_shutdown_stops(self):
         p = Printer()

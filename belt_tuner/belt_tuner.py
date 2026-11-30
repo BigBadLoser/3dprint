@@ -145,12 +145,19 @@ class BeltTuner:
         })
 
     def _connect(self):
+        if self.chip_name is not None:
+            self._find_chip()
+
+    def _find_chip(self):
+        # Looked up when first needed, not at connect: [resonance_tester]
+        # fills in its chips in its own connect handler, which may run
+        # after this one.
         name = self.chip_name
         if name is None:
             rt = self.printer.lookup_object("resonance_tester", None)
             chips = getattr(rt, "accel_chips", None) if rt else None
             if not chips:
-                raise self.printer.config_error(
+                raise self.printer.command_error(
                     "belt_tuner: set accel_chip, or configure [resonance_tester]")
             self.chip = chips[0][1]
             return
@@ -206,6 +213,8 @@ class BeltTuner:
         if self._printing():
             raise self.printer.command_error("belt_tuner: not during a print")
         self.error = None
+        if self.chip is None:
+            self._find_chip()
         self.aclient = self.chip.start_internal_client()
         self.session.start()
         self.started = self.last_activity = self.reactor.monotonic()
