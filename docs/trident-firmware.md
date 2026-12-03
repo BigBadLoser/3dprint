@@ -184,6 +184,10 @@ dropped off the network, which looked like a freeze. Run the Pi on Wi-Fi
 (`raspi-config nonint do_wifi_country US`, then `nmtui`). A Pi 4 or 5 removes
 the problem: proper USB 3 controller and Ethernet that isn't on USB.
 
+Resolved by moving to a Pi 4 (same SD card). Undo the Pi 3 workarounds:
+remove `dwc_otg.fiq_fsm_enable=0` from `cmdline.txt` and the webcam crop in
+`~/printer_data/config/.theme/custom.css`.
+
 ## printer.cfg
 
 ```
