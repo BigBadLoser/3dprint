@@ -113,12 +113,30 @@ python3 ~/katapult/scripts/flashtool.py -i can0 -u <EBB_UUID> -f ~/klipper/out/k
 Future updates: same `make` with the EBB config, then the same flashtool
 line; Klipper's firmware jumps into Katapult on request, no buttons.
 
-## 3. Octopus Pro: Klipper over USB
+## 3. Octopus Pro (STM32H723): Klipper over USB
 
-STM32F446 or STM32H723 depending on the board revision (check the chip).
-Keep BTT's bootloader: offset 32KiB (F446) or 128KiB (H723), 12 MHz crystal
-(F446) / 25 MHz (H723), communication USB. Flash with `firmware.bin` on the SD
-card, or `make flash FLASH_DEVICE=/dev/serial/by-id/...` once Klipper runs.
+```bash
+cd ~/klipper && make clean && make menuconfig
+```
+- Micro-controller: STM32, processor STM32H723
+- Bootloader offset: 128KiB bootloader
+- Clock reference: 25 MHz crystal
+- Communication interface: USB (on PA11/PA12)
+
+`make`, copy `out/klipper.bin` to a FAT32 SD card as `firmware.bin`, put it
+in the Octopus, power-cycle (the file is renamed to FIRMWARE.CUR when it
+worked). Afterwards `ls /dev/serial/by-id/` shows `usb-Klipper_stm32h723xx_...`.
+
+Each board needs its own menuconfig: always `make clean && make menuconfig`
+before building for a different board.
+
+## Host: Raspberry Pi 3 B+
+
+USB 2.0 and Ethernet share one bus on the 3 B+. The Octopus, the PITB bridge
+(which carries the toolhead's CAN traffic) and the nozzle camera all sit on
+it, so keep the camera modest (MJPEG, 1280x720 or lower, 15 fps) to leave
+room for the printer's traffic; "Timer too close" or lost-communication errors
+while streaming are the sign it's too much.
 
 ## printer.cfg
 
