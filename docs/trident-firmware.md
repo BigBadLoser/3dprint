@@ -21,9 +21,15 @@ sudo apt install -y dfu-util
 cd ~ && git clone https://github.com/Arksine/katapult
 ```
 
-CAN interface: see the Pi setup (`/etc/systemd/network/25-can.network`
-with `BitRate=1M`, udev rule `tx_queue_len` 128). `can0` appears once the
-PITB runs the bridge firmware.
+CAN interface: brought up by a udev rule, not systemd-networkd. Enabling
+systemd-networkd for `can0` froze this Pi 3 B+ hard right after boot (no
+HDMI, no SSH); with networkd masked it boots fine. `/etc/udev/rules.d/80-can.rules`:
+
+```
+SUBSYSTEM=="net", ACTION=="add", KERNEL=="can0", ATTR{tx_queue_len}="128", RUN+="/sbin/ip link set can0 up type can bitrate 1000000"
+```
+
+`can0` appears once the PITB runs the bridge firmware.
 
 ## 1. PITB (RP2040): USB-to-CAN bridge
 
