@@ -176,6 +176,14 @@ it, so keep the camera modest (MJPEG, 1280x720 or lower, 15 fps) to leave
 room for the printer's traffic; "Timer too close" or lost-communication errors
 while streaming are the sign it's too much.
 
+Seen on this Pi: after a Klipper restart with the PITB bridge, the Octopus and
+the Beacon all on USB, the Pi's USB controller logged `dwc_otg_hcd_urb_dequeue:
+Timed out waiting for FSM NP transfer` and the Ethernet chip (lan78xx, itself a
+USB device) died with `-ETIMEDOUT`. The Pi kept running (KlipperScreen fine) but
+dropped off the network, which looked like a freeze. Run the Pi on Wi-Fi
+(`raspi-config nonint do_wifi_country US`, then `nmtui`). A Pi 4 or 5 removes
+the problem: proper USB 3 controller and Ethernet that isn't on USB.
+
 ## printer.cfg
 
 ```
