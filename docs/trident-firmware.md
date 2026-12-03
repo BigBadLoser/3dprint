@@ -113,7 +113,33 @@ python3 ~/katapult/scripts/flashtool.py -i can0 -u <EBB_UUID> -f ~/klipper/out/k
 Future updates: same `make` with the EBB config, then the same flashtool
 line; Klipper's firmware jumps into Katapult on request, no buttons.
 
-## 3. Octopus Pro (STM32H723): Klipper over USB
+## 3. Octopus Pro (STM32H723): Katapult over DFU once, then Klipper over USB
+
+No SD card: put Katapult on the Octopus once through DFU (replaces BTT's
+SD-card bootloader), then every Klipper update goes over USB.
+
+Katapult:
+
+```bash
+cd ~/katapult && make clean && make menuconfig
+```
+- Micro-controller: STM32, processor STM32H723
+- Build Katapult deployment application: Do not build
+- Clock reference: 25 MHz crystal
+- Communication interface: USB (on PA11/PA12)
+- Application start offset: 128KiB offset
+- Support bootloader entry on rapid double click of reset: yes
+
+`make`. Octopus into DFU: power off, fit the BOOT0 jumper, power on (or
+press reset), connect USB to the Pi. `lsusb` shows `0483:df11`. Then:
+
+```bash
+sudo dfu-util -a 0 -d 0483:df11 --dfuse-address 0x08000000:force:mass-erase:leave -D ~/katapult/out/katapult.bin
+```
+
+Remove BOOT0, reset. `ls /dev/serial/by-id/` shows `usb-katapult_stm32h723xx_...`.
+
+Klipper (Kalico):
 
 ```bash
 cd ~/klipper && make clean && make menuconfig
@@ -123,9 +149,15 @@ cd ~/klipper && make clean && make menuconfig
 - Clock reference: 25 MHz crystal
 - Communication interface: USB (on PA11/PA12)
 
-`make`, copy `out/klipper.bin` to a FAT32 SD card as `firmware.bin`, put it
-in the Octopus, power-cycle (the file is renamed to FIRMWARE.CUR when it
-worked). Afterwards `ls /dev/serial/by-id/` shows `usb-Klipper_stm32h723xx_...`.
+```bash
+make
+~/klippy-env/bin/python ~/katapult/scripts/flashtool.py -d /dev/serial/by-id/usb-katapult_stm32h723xx_* -f ~/klipper/out/klipper.bin
+```
+
+Afterwards the board is `usb-Klipper_stm32h723xx_...`. Future updates:
+`make`, then the same flashtool line with `-d /dev/serial/by-id/usb-Klipper_stm32h723xx_*`
+(Klipper hands over to Katapult by itself). To go back to SD-card flashing,
+BTT's bootloader can be restored through DFU.
 
 Each board needs its own menuconfig: always `make clean && make menuconfig`
 before building for a different board.
