@@ -89,6 +89,13 @@ def auto_setup(parts: list[Part], progress=lambda m: None) -> dict:
             "params": dict(DEFAULT_PARAMS)}
 
 
+def _follows_profile(key: str, value, profile: dict | None) -> bool:
+    """A project value that was never set (empty, or still the default) gives way to the profile."""
+    if key not in PROFILE_PARAMS or (profile or {}).get(key) is None:
+        return False
+    return value is None or value == DEFAULT_PARAMS.get(key)
+
+
 def resolve_params(setup: dict, frame, profile: dict | None = None) -> dict:
     """Defaults filled in, and the values that depend on the assembly worked out.
 
@@ -97,8 +104,9 @@ def resolve_params(setup: dict, frame, profile: dict | None = None) -> dict:
     """
     params = dict(DEFAULT_PARAMS)
     params.update({k: v for k, v in (profile or {}).items() if k in PROFILE_PARAMS and v is not None})
+    # an empty project value means "work it out": profile first, then the default
     params.update({k: v for k, v in setup.get("params", {}).items()
-                   if v is not None or k not in (profile or {})})
+                   if v is not None and not _follows_profile(k, v, profile)})
     if frame is not None:
         k = rail_block_stiffness(frame.block_length)
         params["k_rail_radial"] = params["k_rail_radial"] or k
@@ -209,8 +217,7 @@ def summarize_setup(parts: list[Part], setup: dict, feats: dict, profile: dict |
             "assumed": {k: assumed[k] for k in ("k_belt", "k_belt_y", "k_rail_radial", "k_rail_lateral",
                                                 "printed_E", "damping")},
             # which of the values in use come from the printer profile rather than this project
-            "from_profile": sorted(k for k, v in (profile or {}).items()
-                                   if k in PROFILE_PARAMS and v is not None and own.get(k) is None),
+            "from_profile": sorted(k for k in (profile or {}) if _follows_profile(k, own.get(k), profile)),
             "com_offset": offset,
             "sensor": feats["sensor"],
             "fasteners": [f.to_json() for f in feats["fasteners"]],
