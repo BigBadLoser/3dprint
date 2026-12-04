@@ -17,6 +17,8 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
+from .params import PROFILE_PARAMS, base_key, full_key
+
 WEB = os.path.join(os.path.dirname(__file__), "web")
 DATA = os.path.expanduser(os.environ.get("TFEA_DATA", "~/.tfea"))
 JOBS: dict[str, subprocess.Popen] = {}
@@ -63,12 +65,27 @@ def _start(pid: str, job: str) -> None:
                                  cwd=os.path.dirname(os.path.dirname(__file__)))
 
 
+def _profile() -> dict:
+    return (_read(os.path.join(DATA, "profile.json"), {}) or {}).get("params", {})
+
+
+def _stale(d: str, res: dict | None):
+    """False, or what it takes to bring the results up to date: "fast" (seconds) or "full"."""
+    if res is None:
+        return False
+    setup = _read(os.path.join(d, "setup.json"))
+    if not setup or res.get("key") == full_key(setup, _profile()):
+        return False
+    return "fast" if res.get("base_key") == base_key(setup) else "full"
+
+
 def _project(pid: str) -> dict:
     d = _dir(pid)
     meta = _read(os.path.join(d, "meta.json"), {})
     res = _read(os.path.join(d, "run", "results.json"))
     return {"id": pid, **meta, "status": _status(pid),
             "has_results": res is not None,
+            "stale": _stale(d, res),
             "headline": None if res is None else {
                 "mass_g": res["mass_g"], "modes_hz": [m["freq_hz"] for m in res["modes"][:6]]}}
 
@@ -103,7 +120,18 @@ def _parse_resonance_csv(data: bytes) -> dict:
     if len(rows) < 10:
         raise ValueError("no usable rows in that CSV")
     freq, psd = np.array(rows).T
-    return {"freq_hz": freq.round(2).tolist(), "psd": psd.tolist(), "shaper": recommend(freq, psd)}
+    # SHAPER_CALIBRATE saves its data already divided by frequency (and with a
+    # column per shaper); TEST_RESONANCES saves the raw power.
+    normalized = any(h.startswith(("zv", "mzv", "ei", "2hump", "3hump")) for h in head)
+    weighed = psd if normalized else psd / (freq + 0.1)
+    return {"freq_hz": freq.round(2).tolist(), "psd": psd.tolist(), "normalized": normalized,
+            "shaper": recommend(freq, weighed)}
+
+
+def _with_amplitude(measured: dict) -> dict:
+    """Adds what the UI overlays on the model's curve: motion per unit shake, up to a factor."""
+    from .fit import relative_amplitude
+    return {ax: {**m, "amp": relative_amplitude(m)[1].tolist()} for ax, m in measured.items()}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -154,6 +182,20 @@ class Handler(BaseHTTPRequestHandler):
                         json.dump({"name": os.path.basename(name), "created": time.time()}, f)
                     _start(pid, "ingest")
                     return self._json(_project(pid))
+            if parts[1:] == ["profile"]:
+                # what has been measured on this printer; fills the gaps in every project
+                path = os.path.join(DATA, "profile.json")
+                if method == "PUT":
+                    body = json.loads(self._body())
+                    prof = {k: float(v) for k, v in body.get("params", {}).items()
+                            if k in PROFILE_PARAMS and v is not None}
+                    os.makedirs(DATA, exist_ok=True)
+                    with open(path, "w") as f:
+                        json.dump({"params": prof, "source": str(body.get("source", ""))[:200],
+                                   "saved": time.time()}, f)
+                elif method == "DELETE" and os.path.exists(path):
+                    os.remove(path)
+                return self._json(_read(path, {}) or {})
             if len(parts) >= 3 and parts[1] == "projects":
                 pid, rest = parts[2], parts[3:]
                 d = _dir(pid)
@@ -191,13 +233,8 @@ class Handler(BaseHTTPRequestHandler):
                     res = _read(os.path.join(d, "run", "results.json"))
                     if not res:
                         return self._json({"error": "no results yet"}, 404)
-                    if "shaper" not in res:   # results from before shaper suggestions existed
-                        from .shaper import recommend
-                        f = res["frf"]["freq_hz"]
-                        res["shaper"] = {k: recommend(f, np.square(res["frf"][k])) for k in ("x", "y")}
-                        with open(os.path.join(d, "run", "results.json"), "w") as fh:
-                            json.dump(res, fh)
-                    res["measured"] = _read(os.path.join(d, "measured.json"), {})
+                    res["measured"] = _with_amplitude(_read(os.path.join(d, "measured.json"), {}))
+                    res["stale"] = _stale(d, res)
                     return self._json(res)
                 if rest == ["measured"] and method in ("POST", "DELETE"):
                     axis = parse_qs(url.query).get("axis", [""])[0]
@@ -209,7 +246,20 @@ class Handler(BaseHTTPRequestHandler):
                         measured[axis] = _parse_resonance_csv(self._body())
                     with open(os.path.join(d, "measured.json"), "w") as f:
                         json.dump(measured, f)
-                    return self._json(measured)
+                    return self._json(_with_amplitude(measured))
+                if rest == ["fit"]:
+                    if method == "POST":
+                        _start(pid, "fit")
+                        return self._json(_project(pid))
+                    if method == "DELETE":
+                        if os.path.exists(os.path.join(d, "fit.json")):
+                            os.remove(os.path.join(d, "fit.json"))
+                        return self._json({"ok": True})
+                    return self._json(_read(os.path.join(d, "fit.json")))
+                if rest == ["update"] and method == "POST":
+                    # bring results up to date after a change that needs no new mesh
+                    _start(pid, "refresh")
+                    return self._json(_project(pid))
                 if rest == ["mesh"]:
                     return self._json(_mesh_payload(d))
                 if len(rest) == 2 and rest[0] == "mode":

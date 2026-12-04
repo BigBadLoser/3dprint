@@ -53,15 +53,13 @@ class Model:
     bodies: list[Body]
     clusters: list[Cluster]
     smeared: list[tuple[int, np.ndarray, float]]     # (part_id, node indices, tonne per node)
-    supports: list[dict]                             # springs to ground
     nozzle: np.ndarray
     nozzle_cluster: int | None
     nozzle_node: int | None                          # mesh node if the nozzle is on a meshed body
     warnings: list[str]
     total_mass: float                                # tonne
     dropped: set[int] = field(default_factory=set)   # bodies left out (not connected)
-    gantry: object | None = None                     # gantry.Gantry the rail block rides on
-    sensor_node: int | None = None                   # mesh node standing in for the accelerometer
+    carriage: int = 0                                # cluster index of the rail block
 
 
 def _solids(shape):
@@ -469,25 +467,10 @@ def build_model(parts: list[Part], roles: dict[int, Role], fasteners: list[Faste
         if np.linalg.norm(nodes[nozzle_node] - nozzle) > 5.0:
             warnings.append("nozzle point is not on a modelled part; using the nearest mesh node")
 
-    # ---- supports: rail bearing and belt -------------------------------------
-    sa = params["bearing_span"] * frame.block_length / 2
-    sl = frame.rail_width / 2
-    supports = []
-    for ia in (-1, 1):
-        for il in (-1, 1):
-            pt = frame.origin + ia * sa * frame.axis + il * sl * frame.lateral
-            supports.append({"kind": "rail radial", "point": pt, "dir": frame.radial,
-                             "k": params["k_rail_radial"] / 4, "cluster": carriage[0]})
-            supports.append({"kind": "rail lateral", "point": pt, "dir": frame.lateral,
-                             "k": params["k_rail_lateral"] / 4, "cluster": carriage[0]})
-    belt_pt = np.array(params["belt_point"]) if params.get("belt_point") is not None else frame.origin
-    supports.append({"kind": "belt", "point": belt_pt, "dir": frame.axis,
-                     "k": params["k_belt"], "cluster": carriage[0]})
-
     for c in clusters:
         c.mass = sum(m for _, m in c.point_masses)
         c.com = (sum(m * x for x, m in c.point_masses) / c.mass) if c.mass > 0 else nodes[c.nodes].mean(axis=0)
     total = (sum(b.mass for bi, b in enumerate(bodies) if bi not in dropped)
              + sum(c.mass for c in clusters) + sum(len(n) * m for _, n, m in smeared))
-    return Model(nodes, bodies, clusters, smeared, supports, nozzle, nozzle_cluster,
-                 nozzle_node, warnings, total, dropped)
+    return Model(nodes, bodies, clusters, smeared, nozzle, nozzle_cluster,
+                 nozzle_node, warnings, total, dropped, carriage=carriage[0])

@@ -12,47 +12,12 @@ from .cad import Part, load_step
 from .classify import Role, classify, materials_for, part_mass_g
 from .detect import Fastener, fastener_axis, find_overlaps, find_nozzle, rail_frame
 from .frf import transmissibility
-from .gantry import belt_stiffness, make_gantry, pick_rail, rail_block_stiffness
+from .params import BASE_EXTRA_MODES, DEFAULT_PARAMS, FAST_PARAMS, PROFILE_PARAMS, base_key, full_key
+from .gantry import belt_stiffness, gantry_from, gantry_section, pick_rail, rail_block_stiffness
+from .reduce import Base, mass_cloud, rigid_mass, solve as solve_reduced, support_springs
 from .shaper import recommend
 from .model import G_TO_T, build_model
 from .solve import parse_dat, parse_frd_modes, run_ccx, write_deck
-
-DEFAULT_PARAMS = {
-    "mesh_size": 4.0,          # mm target element edge
-    "n_modes": 20,
-    "up": [0.0, 0.0, 1.0],     # direction away from the bed
-    # joints
-    "clamp_margin": 0.6,       # mm beyond the screw head radius that a screw clamps
-    # How far a screw's preload holds the mating faces together around it, as the
-    # half-angle of a pressure cone. 0: only under the head (soft, the default,
-    # closer to printed parts on heat-set inserts). 30: ideal machined joint.
-    "clamp_cone_deg": 0.0,
-    "contact_tol": 0.5,        # mm: how close a rigid part must be to count as seated
-    "bond_tol": 1.0,           # mm: fallback bonding of parts no screw holds
-    "mass_tol": 1.0,           # mm: non-structural mass sticks to nodes this close
-    # printed parts: filament and how much of the CAD volume is plastic
-    "printed_material": "ASA",
-    "printed_fill": 0.8,
-    # supports. None means: work it out from published data (see gantry.py).
-    "k_rail_radial": None,     # N/mm rail block, normal to the rail mounting face (HIWIN catalogue)
-    "k_rail_lateral": None,    # N/mm rail block, across the rail
-    "bearing_span": 0.6,       # fraction of the block length the ball rows act over
-    "belt_width": 6.0,         # mm, GT2
-    "k_belt": None,            # N/mm the toolhead feels along the rail (from belt width and span)
-    "k_belt_y": None,          # N/mm the gantry feels in its travel direction (default: same)
-    "belt_point": None,        # where the belt holds the toolhead; default: rail block
-    # gantry: "auto" = X beam from the CAD or a standard 2020 + MGN12; "fixed" = rail held rigidly
-    "gantry": "auto",
-    "beam_span": None,         # mm between the beam's supports; default: the beam's length
-    "beam_position": 0.5,      # where along the span the toolhead sits (0.5 = middle, the softest)
-    "gantry_extra_mass_g": 300.0,   # XY joints, idlers and Y carriages that move with the beam
-    # where the accelerometer used for resonance tests sits; None: on the toolhead board
-    "sensor_point": None,
-    # response
-    "damping": 0.03,           # modal damping ratio
-    "f_max": 300.0,            # Hz
-}
-
 
 DETACHED_GAP = 2.0   # mm
 
@@ -124,9 +89,16 @@ def auto_setup(parts: list[Part], progress=lambda m: None) -> dict:
             "params": dict(DEFAULT_PARAMS)}
 
 
-def resolve_params(setup: dict, frame) -> dict:
-    """Defaults filled in, and the values that depend on the assembly worked out."""
-    params = {**DEFAULT_PARAMS, **{k: v for k, v in setup.get("params", {}).items()}}
+def resolve_params(setup: dict, frame, profile: dict | None = None) -> dict:
+    """Defaults filled in, and the values that depend on the assembly worked out.
+
+    A printer profile (values measured on this printer) fills in whatever the
+    project itself leaves to be worked out.
+    """
+    params = dict(DEFAULT_PARAMS)
+    params.update({k: v for k, v in (profile or {}).items() if k in PROFILE_PARAMS and v is not None})
+    params.update({k: v for k, v in setup.get("params", {}).items()
+                   if v is not None or k not in (profile or {})})
     if frame is not None:
         k = rail_block_stiffness(frame.block_length)
         params["k_rail_radial"] = params["k_rail_radial"] or k
@@ -200,7 +172,7 @@ def find_sensor(parts: list[Part], roles: dict[int, Role], override=None) -> dic
     return {"point": ((board.bbox[0] + board.bbox[1]) / 2).tolist(), "source": f"centre of the toolhead board ({label})"}
 
 
-def summarize_setup(parts: list[Part], setup: dict, feats: dict) -> dict:
+def summarize_setup(parts: list[Part], setup: dict, feats: dict, profile: dict | None = None) -> dict:
     roles = feats["roles"]
     materials = materials_for(setup.get("params", {}))
     gv: dict[str, float] = {}
@@ -226,11 +198,19 @@ def summarize_setup(parts: list[Part], setup: dict, feats: dict) -> dict:
         out = d - (d @ fr.axis) * fr.axis - (d @ up) * up
         offset = {"along_rail": float(d @ fr.axis), "out": float(np.linalg.norm(out)), "up": float(d @ up),
                   "distance": float(np.linalg.norm(d - (d @ fr.axis) * fr.axis))}
-    assumed = resolve_params(setup, feats["frame"])
-    if assumed["k_belt"] is None:
-        assumed["k_belt"] = round(belt_stiffness(float(assumed["belt_width"]), float(assumed["beam_span"] or 370.0)), 1)
+    assumed = resolve_params(setup, feats["frame"], profile)
+    span = float(assumed["beam_span"] or 370.0)
+    for key in ("k_belt", "k_belt_y"):
+        if assumed[key] is None:
+            assumed[key] = round(belt_stiffness(float(assumed["belt_width"]), span), 1)
+    assumed["printed_E"] = materials_for(assumed)["printed"][0]
+    own = setup.get("params", {})
     return {"parts": rows,
-            "assumed": {k: assumed[k] for k in ("k_belt", "k_rail_radial", "k_rail_lateral")},
+            "assumed": {k: assumed[k] for k in ("k_belt", "k_belt_y", "k_rail_radial", "k_rail_lateral",
+                                                "printed_E", "damping")},
+            # which of the values in use come from the printer profile rather than this project
+            "from_profile": sorted(k for k, v in (profile or {}).items()
+                                   if k in PROFILE_PARAMS and v is not None and own.get(k) is None),
             "com_offset": offset,
             "sensor": feats["sensor"],
             "fasteners": [f.to_json() for f in feats["fasteners"]],
@@ -240,149 +220,61 @@ def summarize_setup(parts: list[Part], setup: dict, feats: dict) -> dict:
             "materials": {k: {"E": v[0], "nu": v[1], "density": v[2]} for k, v in materials.items()}}
 
 
-def analyze(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None = None,
-            progress=lambda m: None) -> dict:
-    """Mesh, solve and post-process. Writes results.json and modes.npz into workdir."""
+def solve_base(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None = None,
+               progress=lambda m: None, feats: dict | None = None) -> None:
+    """The slow part: mesh, and the modes of the toolhead with its rail block clamped.
+
+    Writes base.npz and base.json into workdir.
+    """
     os.makedirs(workdir, exist_ok=True)
     t0 = time.time()
-    feats = detect_features(parts, setup)
+    feats = feats or detect_features(parts, setup)
     if feats["frame"] is None:
         raise ValueError(feats["warnings"][-1])
     params = resolve_params(setup, feats["frame"])
-    gantry = make_gantry(parts, feats["roles"], feats["frame"], params, cache_dir, progress)
-    if params["k_belt"] is None:
-        params["k_belt"] = belt_stiffness(float(params["belt_width"]),
-                                          gantry.span if gantry else float(params.get("beam_span") or 370.0))
+    params["printed_E"] = None          # the base is solved at the filament's own stiffness
+    materials = materials_for(params)
     model = build_model(parts, feats["roles"], feats["fasteners"], feats["frame"], feats["nozzle"],
                         params, cache_dir, progress)
-    if gantry is not None:
-        model.gantry = gantry
-        for s in model.supports:
-            if s["kind"] != "belt":
-                s["to"] = "gantry"
-    # the accelerometer rides on whatever the board is fixed to: follow the nearest meshed node
-    sensor = feats["sensor"]
-    if sensor is not None:
-        held = np.concatenate([np.arange(b.node0, b.node0 + b.n_nodes)
-                               for bi, b in enumerate(model.bodies) if bi not in model.dropped])
-        d = np.linalg.norm(model.nodes[held] - np.array(sensor["point"]), axis=1)
-        model.sensor_node = int(held[int(np.argmin(d))])
-        if d.min() > 15.0:
-            model.warnings.append(f"the accelerometer position is {d.min():.0f} mm from the nearest modelled part; "
-                                  f"its response is taken there")
-    layout = write_deck(model, os.path.join(workdir, "model.inp"), int(params["n_modes"]),
-                        materials_for(params))
+    n_ask = int(params["n_modes"]) + BASE_EXTRA_MODES
+    layout = write_deck(model, os.path.join(workdir, "model.inp"), n_ask, materials)
     t_mesh = time.time() - t0
     run_ccx(workdir, progress=progress)
     progress("reading results")
     live = [bi for bi in range(len(model.bodies)) if bi not in model.dropped]
-    freqs, part, probes, energy = parse_dat(os.path.join(workdir, "model.dat"), len(live))
+    freqs, _, probes, energy = parse_dat(os.path.join(workdir, "model.dat"), len(live))
     shapes = parse_frd_modes(os.path.join(workdir, "model.frd"), layout.out_nodes + 1)
     n = min(len(freqs), len(probes), len(shapes))
-    freqs, part, shapes = freqs[:n], part[:n], shapes[:n]
-    # A mode at (numerically) zero frequency means something can move freely. It is
-    # never a real resonance; report it and leave it out of the results.
-    keep = np.nonzero(freqs > 1.0)[0]
-    extra_warnings = []
-    if len(keep) < n:
-        extra_warnings.append(f"{n - len(keep)} zero-frequency mode(s) were discarded: some piece of the "
-                              f"model is not held. Check the parts list for anything that should be fixed.")
-        freqs, part, shapes = freqs[keep], part[keep], shapes[keep]
-        probes = [probes[k] for k in keep]
-        energy = [energy[k] for k in keep if k < len(energy)]
-        n = len(keep)
+    freqs, shapes, probes = freqs[:n], shapes[:n], probes[:n]
+    lam = (2 * np.pi * freqs) ** 2
 
-    axis, radial, lateral = feats["frame"].axis, feats["frame"].radial, feats["frame"].lateral
-    # the two directions the printer shakes the toolhead in: along the rail, and
-    # the gantry's own travel (horizontal, square to the rail)
-    travel = np.cross(np.asarray(params["up"], dtype=float), axis)
-    if np.linalg.norm(travel) < 0.5:        # rail runs vertically: no sideways gantry travel to speak of
-        travel = feats["frame"].radial.copy()
-    travel /= np.linalg.norm(travel)
-    omega2 = (2 * np.pi * freqs) ** 2
+    # The clamp is a set of very stiff springs; the force in them is what each
+    # mode needs to keep the rail block still, which is its coupling to the block.
+    L = np.zeros((n, 6))
+    ci = model.carriage
+    for k in range(n):
+        if freqs[k] < 1.0:        # a loose piece: no coupling to speak of
+            continue
+        for nid, d, kk in layout.hold:
+            L[k, d + (3 if nid == layout.rot[ci] else 0)] = kk * probes[k][nid][d] / lam[k]
+    center = model.clusters[ci].com.copy()
+    pts, ms = mass_cloud(model)
+    Mrr = rigid_mass(pts, ms, center)
+
+    efrac = np.zeros((n, len(live)))
+    for k in range(min(n, len(energy))):
+        e = np.array([energy[k].get(f"B{bi}", 0.0) for bi in live])
+        if e.sum() > 0:
+            efrac[k] = e / e.sum()
+    printed = np.array([model.bodies[bi].material == "printed" for bi in live])
+
     # instances of the same part share a name: number them so each keeps its own entry
     label, seen = {}, {}
     for bi in live:
         name = model.bodies[bi].name
         seen[name] = seen.get(name, 0) + 1
         label[bi] = name if seen[name] == 1 else f"{name} ({seen[name]})"
-    modes, bad_energy = [], []
-    gamma = np.zeros((n, 3))
-    for k in range(n):
-        pr = probes[k]
-        noz = np.array(pr[layout.nozzle])
-        # strain energy split: solids from CalculiX, springs from their stretch
-        e_body = {label[bi]: energy[k].get(f"B{bi}", 0.0) for bi in live} if k < len(energy) else {}
-        e_spring = {"rail bearing": 0.0, "belt": 0.0}
-        # Net force the supports put on the ground gives the participation factor
-        # exactly: gamma = r'M phi = r'K phi / w^2. (CalculiX's own factors count
-        # the rotation of rigid bodies as if it were translation.)
-        force = np.zeros(3)
-        for s, nid, far in zip(model.supports, layout.support, layout.support_far):
-            grounded = s.get("to") != "gantry"
-            stretch = float((np.array(pr[nid]) - (0.0 if grounded else np.array(pr[far]))) @ s["dir"])
-            e_spring["belt" if s["kind"] == "belt" else "rail bearing"] += 0.5 * s["k"] * stretch ** 2
-            if grounded:
-                force += s["k"] * stretch * s["dir"]
-        if layout.gantry:
-            for nid, d, kk, name in layout.gantry["springs"]:
-                u = float(pr[nid][d])
-                if name != "hold":
-                    e_spring[name] = e_spring.get(name, 0.0) + 0.5 * kk * u * u
-                if nid == layout.gantry["ref"]:
-                    force[d] += kk * u
-        gamma[k] = force / omega2[k]
-        total = sum(e_body.values()) + sum(e_spring.values())
-        split = {**e_spring, **e_body}
-        split = {name: v / total for name, v in sorted(split.items(), key=lambda kv: -kv[1])
-                 if total > 0 and v / total >= 0.01}
-        # with unit modal mass the strain energy must total w^2/2; if it does not,
-        # the split is numerically unreliable and is better not shown
-        check = total / (0.5 * omega2[k])
-        if abs(check - 1.0) > 0.05:
-            split = {}
-            bad_energy.append(k + 1)
-        modes.append({
-            "index": k + 1,
-            "freq_hz": float(freqs[k]),
-            "nozzle": noz.tolist(),
-            "sensor": list(pr[layout.sensor]) if layout.sensor else None,
-            "nozzle_dir": {"along_rail": float(noz @ axis), "across_rail": float(noz @ radial),
-                           "third": float(noz @ lateral)},
-            "participation": gamma[k].tolist(),
-            "energy": split,
-            # all strain energy accounted for should equal 1/2 w^2 for unit modal mass
-            "energy_check": float(check),
-        })
-    if bad_energy:
-        extra_warnings.append("the breakdown of where each mode flexes is unavailable for mode(s) "
-                              + ", ".join(map(str, bad_energy)) + " (the numbers did not add up)")
 
-    f = np.linspace(1.0, params["f_max"], 600)
-    phi_noz = np.array([m["nozzle"] for m in modes])
-    frf = {}
-    for label, d in (("x", axis), ("y", travel)):
-        frf[label] = np.abs(transmissibility(f, freqs, phi_noz @ d, gamma @ d, params["damping"])).tolist()
-
-    # At the accelerometer the comparison is with a measured graph, and Klipper
-    # sums the power of all three axes: do the same.
-    frf_sensor = None
-    if layout.sensor:
-        phi_s = np.array([m["sensor"] for m in modes])
-        frf_sensor = {}
-        for label, d in (("x", axis), ("y", travel)):
-            comp = [transmissibility(f, freqs, phi_s[:, j], gamma @ d, params["damping"]) - 1.0 + d[j]
-                    for j in range(3)]
-            frf_sensor[label] = np.sqrt(sum(np.abs(c) ** 2 for c in comp)).tolist()
-
-    rigid = []
-    for ci, c in enumerate(model.clusters):
-        if c.kind in ("rigid", "carriage"):
-            rigid.append({"name": c.name, "kind": c.kind, "part_ids": c.part_ids, "center": c.com.tolist(),
-                          "translation": [probes[k][layout.ref[ci]] for k in range(n)],
-                          "rotation": [probes[k][layout.rot[ci]] for k in range(n)]})
-
-    # compact surface mesh for the viewer
     remap = np.full(len(model.nodes), -1, dtype=np.int64)
     remap[layout.out_nodes] = np.arange(len(layout.out_nodes))
     tris, tri_body = [], []
@@ -390,12 +282,18 @@ def analyze(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
         t = remap[model.bodies[bi].surf_tris]
         tris.append(t)
         tri_body.append(np.full(len(t), bi, dtype=np.int32))
-    np.savez_compressed(os.path.join(workdir, "modes.npz"),
-                        nodes=model.nodes[layout.out_nodes].astype(np.float32),
-                        tris=np.vstack(tris).astype(np.int32), tri_body=np.concatenate(tri_body),
-                        shapes=shapes.astype(np.float32))
-
-    result = {
+    np.savez_compressed(
+        os.path.join(workdir, "base.npz"), lam=lam, L=L, Mrr=Mrr, center=center,
+        phi_nozzle=np.array([probes[k][layout.nozzle] for k in range(n)]),
+        efrac=efrac, printed=printed,
+        ref=np.array([[probes[k][r] for r in layout.ref] for k in range(n)]),
+        rot=np.array([[probes[k][r] for r in layout.rot] for k in range(n)]),
+        nodes=model.nodes[layout.out_nodes].astype(np.float32),
+        tris=np.vstack(tris).astype(np.int32), tri_body=np.concatenate(tri_body),
+        shapes=shapes.astype(np.float32))
+    meta = {
+        "key": base_key(setup),
+        "E_printed": materials["printed"][0],
         "mass_g": model.total_mass / G_TO_T,
         "mass_breakdown_g": {
             "meshed parts": sum(model.bodies[bi].mass for bi in live) / G_TO_T,
@@ -404,27 +302,213 @@ def analyze(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
         },
         "n_nodes": int(len(model.nodes)),
         "bodies": [{"index": bi, "name": model.bodies[bi].name, "part_id": model.bodies[bi].part_id,
-                    "mass_g": model.bodies[bi].mass / G_TO_T} for bi in live],
+                    "label": label[bi], "mass_g": model.bodies[bi].mass / G_TO_T} for bi in live],
         "joints": [{"name": c.name, "kind": c.kind, "n_nodes": int(len(c.nodes)),
                     "bodies": sorted({model.bodies[b].name for b in
                                       np.unique(np.searchsorted([x.node0 for x in model.bodies],
                                                                 c.nodes, side="right") - 1)})}
                    for c in model.clusters],
-        "modes": modes,
-        "frf": {"freq_hz": f.tolist(), **frf},
-        # what Klipper's SHAPER_CALIBRATE would suggest if it measured this response
-        "shaper": {label: recommend(f, np.square(frf[label])) for label in frf},
-        "sensor": sensor,
-        "frf_sensor": frf_sensor,
-        "shaper_sensor": {k: recommend(f, np.square(v)) for k, v in frf_sensor.items()} if frf_sensor else None,
-        "rigid": rigid,
-        "frame": {**feats["frame"].to_json(), "travel": travel.tolist()},
-        "gantry": gantry.to_json() if gantry else None,
+        "clusters": [{"name": c.name, "kind": c.kind, "part_ids": c.part_ids, "center": c.com.tolist()}
+                     for c in model.clusters],
         "nozzle": model.nozzle.tolist(),
-        "warnings": feats["warnings"] + model.warnings + extra_warnings,
-        "params": params,
+        "clamped_hz": freqs.tolist(),
+        "warnings": model.warnings,
         "timing_s": {"mesh_and_assemble": round(t_mesh, 1), "total": round(time.time() - t0, 1)},
+    }
+    with open(os.path.join(workdir, "base.json"), "w") as fh:
+        json.dump(meta, fh)
+
+
+def load_base(workdir: str):
+    """(Base, arrays, meta) written by solve_base, or None if there is none."""
+    try:
+        z = np.load(os.path.join(workdir, "base.npz"))
+        with open(os.path.join(workdir, "base.json")) as fh:
+            meta = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    base = Base(z["lam"], z["L"], z["Mrr"], z["center"], z["phi_nozzle"], z["efrac"], z["printed"])
+    return base, z, meta
+
+
+class Rig:
+    """One toolhead, solved once, ready to be put on any supports.
+
+    Holds what does not change between fast re-solves, so the calibration fit
+    can try hundreds of assumptions a second.
+    """
+
+    def __init__(self, parts, setup, workdir, cache_dir=None, progress=lambda m: None,
+                 profile: dict | None = None, feats: dict | None = None):
+        loaded = load_base(workdir)
+        if loaded is None:
+            raise ValueError("no analysis to build on yet: run the analysis first")
+        self.base, self.z, self.meta = loaded
+        self.feats = feats or detect_features(parts, setup)
+        self.frame = self.feats["frame"]
+        self.params = resolve_params(setup, self.frame, profile)
+        self.section = gantry_section(parts, self.feats["roles"], self.frame, self.params, cache_dir, progress)
+        axis = self.frame.axis
+        travel = np.cross(np.asarray(self.params["up"], dtype=float), axis)
+        if np.linalg.norm(travel) < 0.5:        # rail runs vertically: no sideways gantry travel to speak of
+            travel = self.frame.radial.copy()
+        self.dirs = {"x": axis, "y": travel / np.linalg.norm(travel)}
+        self.nodes = self.z["nodes"].astype(float)
+        self.shapes = self.z["shapes"]
+        self.nozzle = np.array(self.meta["nozzle"])
+        self.sensor = self.feats["sensor"]
+        self.warnings = []
+        self.sensor_node = None
+        if self.sensor is not None:
+            # the accelerometer rides on whatever the board is fixed to: follow the nearest meshed point
+            d = np.linalg.norm(self.nodes - np.array(self.sensor["point"]), axis=1)
+            self.sensor_node = int(np.argmin(d))
+            if d.min() > 15.0:
+                self.warnings.append(f"the accelerometer position is {d.min():.0f} mm from the nearest "
+                                     f"modelled part; its response is taken there")
+
+    def filled(self, params: dict | None = None) -> dict:
+        """Assumptions with every 'work it out' value worked out."""
+        p = dict(params or self.params)
+        span = float(p.get("beam_span") or self.section["length"])
+        if p.get("k_belt") is None:
+            p["k_belt"] = belt_stiffness(float(p["belt_width"]), span)
+        if p.get("k_belt_y") is None:
+            p["k_belt_y"] = belt_stiffness(float(p["belt_width"]), span)
+        if p.get("printed_E") is None:
+            p["printed_E"] = self.meta["E_printed"]
+        return p
+
+    def solve(self, params: dict, n_modes: int | None = None):
+        """(Reduced, Gantry) for fully worked-out assumptions."""
+        gantry = gantry_from(self.section, params)
+        red = solve_reduced(self.base, support_springs(self.frame, params, gantry), gantry,
+                            float(params["printed_E"]) / self.meta["E_printed"], n_modes)
+        return red, gantry
+
+    def response_axis(self, red, f: np.ndarray, damping: float, axis: str, where: str = "sensor") -> np.ndarray:
+        """|motion at the nozzle or accelerometer| per unit shake of the ground along "x" or "y"."""
+        d = self.dirs[axis]
+        if where == "nozzle":
+            phi = red.at(self.nozzle, self.base.phi_nozzle)
+            return np.abs(transmissibility(f, red.freqs, phi @ d, red.gamma @ d, damping))
+        # The comparison is with a measured graph, and Klipper sums the power
+        # of all three axes: do the same.
+        phi = red.at(self.nodes[self.sensor_node], self.shapes[:, self.sensor_node, :].astype(float))
+        comp = [transmissibility(f, red.freqs, phi[:, j], red.gamma @ d, damping) - 1.0 + d[j]
+                for j in range(3)]
+        return np.sqrt(sum(np.abs(c) ** 2 for c in comp))
+
+    def response(self, red, f: np.ndarray, damping: float, where: str = "nozzle") -> dict:
+        return {axis: self.response_axis(red, f, damping, axis, where) for axis in self.dirs}
+
+
+def klipper_power(f, t) -> np.ndarray:
+    """A response curve as Klipper's SHAPER_CALIBRATE would weigh it.
+
+    The resonance test shakes harder at higher frequency (acceleration grows in
+    proportion), and Klipper then divides the measured power by frequency: what
+    it works with is transmissibility squared times frequency.
+    """
+    return np.square(t) * np.asarray(f)
+
+
+def resolve(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None = None,
+            progress=lambda m: None, profile: dict | None = None, feats: dict | None = None) -> dict:
+    """The fast part: put the solved toolhead on its supports. Writes results.json and modes.npz."""
+    t0 = time.time()
+    rig = Rig(parts, setup, workdir, cache_dir, progress, profile, feats)
+    if rig.meta["key"] != base_key(setup):
+        raise ValueError("the parts or the mesh settings have changed: run the analysis again")
+    progress("solving on the supports")
+    base, z, meta = rig.base, rig.z, rig.meta
+    params = rig.filled()
+    red, gantry = rig.solve(params, int(params["n_modes"]))
+    n = len(red.freqs)
+    warnings = list(rig.warnings)
+    if red.n_free:
+        warnings.append(f"{red.n_free} zero-frequency mode(s) were discarded: some piece of the "
+                        f"model is not held. Check the parts list for anything that should be fixed.")
+
+    frame = rig.frame
+    phi_noz = red.at(rig.nozzle, base.phi_nozzle)
+    phi_sen = None
+    if rig.sensor_node is not None:
+        phi_sen = red.at(rig.nodes[rig.sensor_node], rig.shapes[:, rig.sensor_node, :].astype(float))
+    labels = [b["label"] for b in meta["bodies"]]
+    omega2 = (2 * np.pi * red.freqs) ** 2
+    modes = []
+    for k in range(n):
+        split = dict(red.energy[k])
+        split.update({labels[i]: float(e) for i, e in enumerate(red.body_energy[k])})
+        total = 0.5 * omega2[k]       # unit modal mass
+        split = {name: v / total for name, v in sorted(split.items(), key=lambda kv: -kv[1])
+                 if v / total >= 0.01}
+        noz = phi_noz[k]
+        modes.append({
+            "index": k + 1,
+            "freq_hz": float(red.freqs[k]),
+            "nozzle": noz.tolist(),
+            "sensor": phi_sen[k].tolist() if phi_sen is not None else None,
+            "nozzle_dir": {"along_rail": float(noz @ frame.axis), "across_rail": float(noz @ frame.radial),
+                           "third": float(noz @ frame.lateral)},
+            "participation": red.gamma[k].tolist(),
+            "energy": split,
+            "energy_check": float(sum(red.energy[k].values()) + red.body_energy[k].sum()) / total,
+        })
+
+    f = np.linspace(1.0, params["f_max"], 600)
+    frf = rig.response(red, f, params["damping"], "nozzle")
+    frf_sensor = rig.response(red, f, params["damping"], "sensor") if rig.sensor_node is not None else None
+
+    # full mode shapes: rigid motion with the rail block plus the clamped modes
+    r = rig.nodes - base.center
+    shapes = (red.q_c[:, None, :3] + np.cross(red.q_c[:, None, 3:], r[None, :, :])
+              + np.einsum("jk,kni->jni", red.eta, rig.shapes.astype(float)))
+    rigid = []
+    for ci, c in enumerate(meta["clusters"]):
+        if c["kind"] in ("rigid", "carriage"):
+            rc = np.array(c["center"]) - base.center
+            rigid.append({**c,
+                          "translation": (red.q_c[:, :3] + np.cross(red.q_c[:, 3:], rc)
+                                          + red.eta @ z["ref"][:, ci, :]).tolist(),
+                          "rotation": (red.q_c[:, 3:] + red.eta @ z["rot"][:, ci, :]).tolist()})
+    np.savez_compressed(os.path.join(workdir, "modes.npz"), nodes=z["nodes"], tris=z["tris"],
+                        tri_body=z["tri_body"], shapes=shapes.astype(np.float32))
+
+    shown = {k: v for k, v in params.items()}
+    result = {
+        "mass_g": meta["mass_g"],
+        "mass_breakdown_g": meta["mass_breakdown_g"],
+        "n_nodes": meta["n_nodes"],
+        "bodies": meta["bodies"],
+        "joints": meta["joints"],
+        "modes": modes,
+        "frf": {"freq_hz": f.tolist(), **{k: v.tolist() for k, v in frf.items()}},
+        # what Klipper's SHAPER_CALIBRATE would suggest if it measured this response
+        "shaper": {k: recommend(f, klipper_power(f, v)) for k, v in frf.items()},
+        "sensor": rig.sensor,
+        "frf_sensor": {k: v.tolist() for k, v in frf_sensor.items()} if frf_sensor else None,
+        "shaper_sensor": {k: recommend(f, klipper_power(f, v)) for k, v in frf_sensor.items()}
+        if frf_sensor else None,
+        "rigid": rigid,
+        "frame": {**frame.to_json(), "travel": rig.dirs["y"].tolist()},
+        "gantry": gantry.to_json() if gantry else None,
+        "nozzle": meta["nozzle"],
+        "warnings": rig.feats["warnings"] + meta["warnings"] + warnings,
+        "params": shown,
+        "key": full_key(setup, profile),
+        "base_key": meta["key"],
+        "timing_s": {**meta["timing_s"], "resolve": round(time.time() - t0, 2)},
     }
     with open(os.path.join(workdir, "results.json"), "w") as fh:
         json.dump(result, fh)
     return result
+
+
+def analyze(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None = None,
+            progress=lambda m: None, profile: dict | None = None) -> dict:
+    """Mesh, solve and post-process. Writes results.json and modes.npz into workdir."""
+    feats = detect_features(parts, setup)
+    solve_base(parts, setup, workdir, cache_dir, progress, feats)
+    return resolve(parts, setup, workdir, cache_dir, progress, profile, feats)

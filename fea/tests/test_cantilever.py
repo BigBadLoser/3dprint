@@ -12,7 +12,8 @@ from OCP.gp import gp_Pnt
 
 from tfea.cad import _make_part
 from tfea.classify import MATERIALS
-from tfea.pipeline import analyze, auto_setup
+from tfea.fit import fit
+from tfea.pipeline import Rig, analyze, auto_setup, resolve
 
 pytestmark = pytest.mark.skipif(shutil.which("ccx") is None, reason="CalculiX not installed")
 
@@ -87,6 +88,37 @@ def test_belt_and_gantry_modes_of_a_stiff_lump(tmp_path):
     assert res["sensor"]["source"] == "set by you"
     assert max(res["frf_sensor"]["x"]) == pytest.approx(max(res["frf"]["x"]), rel=0.02)
     assert res["shaper_sensor"]["x"]["best"] == res["shaper"]["x"]["best"]
+
+    # changing a support needs no new finite-element solve
+    run = tmp_path / "run"
+    stamp = (run / "base.npz").stat().st_mtime_ns
+    setup["params"]["k_belt"] = 200.0
+    res2 = resolve(parts, setup, str(run))
+    assert (run / "base.npz").stat().st_mtime_ns == stamp
+    gam2 = np.array([m["participation"] for m in res2["modes"]])
+    fx2 = res2["modes"][int(np.argmax(np.abs(gam2[:, 0])))]
+    assert fx2["freq_hz"] == pytest.approx(2 * fx["freq_hz"], rel=0.01)
+    # ... but changing the mesh does
+    with pytest.raises(ValueError, match="run the analysis again"):
+        resolve(parts, {**setup, "params": {**setup["params"], "mesh_size": 2.5}}, str(run))
+
+    # the fit finds belts and damping that were used to make a "measurement"
+    setup["params"]["k_belt"] = 50.0
+    rig = Rig(parts, setup, str(run))
+    truth = {**rig.filled(), "k_belt": 50.0 * 1.7, "k_belt_y": 80.0 * 0.6, "damping": 0.03 * 1.5}
+    red, _ = rig.solve(truth)
+    f = np.arange(5.0, 200.0, 0.25)
+    measured = {ax: {"freq_hz": f.tolist(),
+                     "psd": (7.0 * (rig.response_axis(red, f, truth["damping"], ax) * f) ** 2).tolist()}
+                for ax in ("x", "y")}
+    out = fit(rig, measured)
+    got = {c["name"]: c["factor"] for c in out["changes"]}
+    assert got["k_belt"] == pytest.approx(1.7, rel=0.03)
+    assert got["k_belt_y"] == pytest.approx(0.6, rel=0.03)
+    assert got["damping"] == pytest.approx(1.5, rel=0.05)
+    assert out["error"]["after"] < 0.1 * out["error"]["before"]
+    # nothing flexes and the rail is rigid here: the measurement says nothing about either
+    assert {u["name"] for u in out["undetermined"]} == {"k_rail", "printed_E"}
 
 
 def test_voxel_fallback_volume():

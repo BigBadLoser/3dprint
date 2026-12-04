@@ -1,0 +1,65 @@
+"""Analysis assumptions: defaults, which are cheap to change, and fingerprints."""
+from __future__ import annotations
+
+import hashlib
+import json
+
+DEFAULT_PARAMS = {
+    "mesh_size": 4.0,          # mm target element edge
+    "n_modes": 20,
+    "up": [0.0, 0.0, 1.0],     # direction away from the bed
+    # joints
+    "clamp_margin": 0.6,       # mm beyond the screw head radius that a screw clamps
+    # How far a screw's preload holds the mating faces together around it, as the
+    # half-angle of a pressure cone. 0: only under the head (soft, the default,
+    # closer to printed parts on heat-set inserts). 30: ideal machined joint.
+    "clamp_cone_deg": 0.0,
+    "contact_tol": 0.5,        # mm: how close a rigid part must be to count as seated
+    "bond_tol": 1.0,           # mm: fallback bonding of parts no screw holds
+    "mass_tol": 1.0,           # mm: non-structural mass sticks to nodes this close
+    # printed parts: filament and how much of the CAD volume is plastic
+    "printed_material": "ASA",
+    "printed_fill": 0.8,
+    # supports. None means: work it out from published data (see gantry.py).
+    "k_rail_radial": None,     # N/mm rail block, normal to the rail mounting face (HIWIN catalogue)
+    "k_rail_lateral": None,    # N/mm rail block, across the rail
+    "bearing_span": 0.6,       # fraction of the block length the ball rows act over
+    "belt_width": 6.0,         # mm, GT2
+    "k_belt": None,            # N/mm the toolhead feels along the rail (from belt width and span)
+    "k_belt_y": None,          # N/mm the gantry feels in its travel direction (default: same)
+    "belt_point": None,        # where the belt holds the toolhead; default: rail block
+    # gantry: "auto" = X beam from the CAD or a standard 2020 + MGN12; "fixed" = rail held rigidly
+    "gantry": "auto",
+    "beam_span": None,         # mm between the beam's supports; default: the beam's length
+    "beam_position": 0.5,      # where along the span the toolhead sits (0.5 = middle, the softest)
+    "gantry_extra_mass_g": 300.0,   # XY joints, idlers and Y carriages that move with the beam
+    # where the accelerometer used for resonance tests sits; None: on the toolhead board
+    "sensor_point": None,
+    # response
+    "damping": 0.03,           # modal damping ratio
+    "f_max": 300.0,            # Hz
+}
+
+
+# Assumptions that only touch the supports or the post-processing: changing
+# them never needs a new mesh or finite-element solve.
+FAST_PARAMS = {"k_rail_radial", "k_rail_lateral", "bearing_span", "belt_width", "k_belt", "k_belt_y",
+               "belt_point", "gantry", "beam_span", "beam_position", "gantry_extra_mass_g",
+               "sensor_point", "damping", "f_max", "printed_E", "n_modes"}
+# What a printer profile may carry from one project to the next.
+PROFILE_PARAMS = ("belt_width", "k_belt", "k_belt_y", "k_rail_radial", "k_rail_lateral", "beam_span",
+                  "gantry_extra_mass_g", "damping", "printed_E")
+BASE_EXTRA_MODES = 12    # clamped modes kept beyond the number of modes asked for
+
+
+def base_key(setup: dict) -> str:
+    """Changes exactly when the slow part of the analysis has to be redone."""
+    slow = {k: v for k, v in {**DEFAULT_PARAMS, **setup.get("params", {})}.items() if k not in FAST_PARAMS}
+    blob = json.dumps({"roles": setup.get("roles"), "params": slow, "v": 1}, sort_keys=True)
+    return hashlib.sha1(blob.encode()).hexdigest()
+
+
+def full_key(setup: dict, profile: dict | None) -> str:
+    """Changes whenever the results would."""
+    blob = json.dumps({"setup": setup, "profile": profile or {}, "v": 1}, sort_keys=True)
+    return hashlib.sha1(blob.encode()).hexdigest()

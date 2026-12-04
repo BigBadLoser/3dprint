@@ -204,13 +204,11 @@ def pick_rail(candidates, ia: int | None = None):
     return min(candidates, key=slimness) if candidates else None
 
 
-def make_gantry(parts, roles, frame, params: dict, cache_dir: str | None = None,
-                progress=lambda m: None) -> Gantry | None:
-    """The gantry for this assembly, or None when the rail is to be held fixed."""
+def gantry_section(parts, roles, frame, params: dict, cache_dir: str | None = None,
+                   progress=lambda m: None) -> dict:
+    """The X beam as the toolhead sees it: bending and twisting stiffness, mass per mm, where it is."""
     import json
     import os
-    if params.get("gantry", "auto") == "fixed":
-        return None
     up = np.asarray(params["up"], dtype=float)
     travel = np.cross(up, frame.axis)
     if np.linalg.norm(travel) < 0.5:        # rail runs vertically: no sideways gantry travel to speak of
@@ -264,10 +262,27 @@ def make_gantry(parts, roles, frame, params: dict, cache_dir: str | None = None,
         EI_up = pre["EI_cross"] if out_is_travel else pre["EI_out"]
         GJ, mpm, point, length = pre["GJ"], pre["mass_per_mm"], frame.origin.copy(), 370.0
         source = "no X beam in the CAD: assumed a 2020 extrusion with an MGN12 rail"
-    span = float(params.get("beam_span") or length)
+    return {"EI_travel": EI_travel, "EI_up": EI_up, "GJ": GJ, "mass_per_mm": mpm, "point": point,
+            "length": length, "travel": travel, "up": up, "source": source}
+
+
+def gantry_from(section: dict | None, params: dict) -> Gantry | None:
+    """The gantry for the given assumptions (cheap), or None when the rail is to be held fixed."""
+    if section is None or params.get("gantry", "auto") == "fixed":
+        return None
+    c = section
+    span = float(params.get("beam_span") or c["length"])
     position = span * float(params.get("beam_position") or 0.5)
-    k_belt_y = float(params.get("k_belt_y") or params.get("k_belt")
-                     or belt_stiffness(float(params["belt_width"]), span))
-    mass = mpm * span + float(params["gantry_extra_mass_g"])
-    return Gantry(point=point, travel=travel, up=up, span=span, position=position, mass=mass, source=source,
-                  **gantry_springs(EI_travel, EI_up, GJ, span, position, k_belt_y))
+    k_belt_y = float(params.get("k_belt_y") or belt_stiffness(float(params["belt_width"]), span))
+    mass = c["mass_per_mm"] * span + float(params["gantry_extra_mass_g"])
+    return Gantry(point=c["point"], travel=c["travel"], up=c["up"], span=span, position=position, mass=mass,
+                  source=c["source"],
+                  **gantry_springs(c["EI_travel"], c["EI_up"], c["GJ"], span, position, k_belt_y))
+
+
+def make_gantry(parts, roles, frame, params: dict, cache_dir: str | None = None,
+                progress=lambda m: None) -> Gantry | None:
+    """The gantry for this assembly, or None when the rail is to be held fixed."""
+    if params.get("gantry", "auto") == "fixed":
+        return None
+    return gantry_from(gantry_section(parts, roles, frame, params, cache_dir, progress), params)

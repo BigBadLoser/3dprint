@@ -1,4 +1,4 @@
-"""Background jobs for one project directory. Run as: python -m tfea.worker <ingest|refresh|run> <dir>
+"""Background jobs for one project directory. Run as: python -m tfea.worker <ingest|refresh|run|fit> <dir>
 
 Jobs run in their own process so a crash in the CAD kernel or mesher cannot
 take the server down. Progress is reported through <dir>/status.json.
@@ -44,13 +44,35 @@ def _geometry(parts) -> dict:
                        "t": _b64(p.tris.astype(np.uint32))} for p in parts]}
 
 
+def _read_json(path: str, default=None):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def _profile(d: str) -> dict:
+    """Values measured on this printer, shared by every project."""
+    return (_read_json(os.path.join(os.path.dirname(d), "profile.json"), {}) or {}).get("params", {})
+
+
+def _cache(d: str) -> str:
+    return os.path.join(os.path.dirname(d), "_meshcache")
+
+
 def _refresh(d: str, parts, status) -> None:
-    from .pipeline import detect_features, summarize_setup
-    with open(os.path.join(d, "setup.json")) as f:
-        setup = json.load(f)
+    from .params import base_key
+    from .pipeline import detect_features, resolve, summarize_setup
+    setup = _read_json(os.path.join(d, "setup.json"))
     status("detecting screws, rail and nozzle")
     feats = detect_features(parts, setup)
-    _write_json(os.path.join(d, "summary.json"), summarize_setup(parts, setup, feats))
+    _write_json(os.path.join(d, "summary.json"), summarize_setup(parts, setup, feats, _profile(d)))
+    # if only the supports or the damping changed, the results can follow at once
+    run = os.path.join(d, "run")
+    base = _read_json(os.path.join(run, "base.json"))
+    if base and base.get("key") == base_key(setup) and feats["frame"] is not None:
+        resolve(parts, setup, run, _cache(d), status, _profile(d), feats)
 
 
 def main(job: str, d: str) -> None:
@@ -75,10 +97,22 @@ def main(job: str, d: str) -> None:
         elif job == "run":
             status("loading geometry")
             parts = load_parts(cache)
-            with open(os.path.join(d, "setup.json")) as f:
-                setup = json.load(f)
-            analyze(parts, setup, os.path.join(d, "run"),
-                    cache_dir=os.path.join(os.path.dirname(d), "_meshcache"), progress=status)
+            setup = _read_json(os.path.join(d, "setup.json"))
+            analyze(parts, setup, os.path.join(d, "run"), cache_dir=_cache(d), progress=status,
+                    profile=_profile(d))
+        elif job == "fit":
+            from .fit import fit
+            from .pipeline import Rig
+            status("loading geometry")
+            parts = load_parts(cache)
+            setup = _read_json(os.path.join(d, "setup.json"))
+            measured = _read_json(os.path.join(d, "measured.json"), {})
+            if not measured:
+                raise ValueError("add a measured resonance CSV first")
+            rig = Rig(parts, setup, os.path.join(d, "run"), _cache(d), status, _profile(d))
+            out = fit(rig, measured, status)
+            out["key"] = rig.meta["key"]
+            _write_json(os.path.join(d, "fit.json"), out)
         else:
             raise ValueError(f"unknown job {job}")
         status("done", state="done")

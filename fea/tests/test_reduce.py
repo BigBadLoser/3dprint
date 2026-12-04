@@ -1,0 +1,48 @@
+"""The rigid-body bookkeeping behind the fast re-solve."""
+import numpy as np
+import pytest
+
+from tfea.reduce import Base, Spring, rigid_mass, solve
+
+
+def _box_cloud(size, n=20):
+    g = [(np.arange(n) + 0.5) / n * s - s / 2 for s in size]
+    pts = np.stack(np.meshgrid(*g, indexing="ij"), -1).reshape(-1, 3)
+    return pts, np.full(len(pts), 1.0 / len(pts))
+
+
+def test_rigid_mass_of_a_box():
+    a, b, c = 30.0, 20.0, 10.0
+    pts, m = _box_cloud((a, b, c), 40)
+    M = rigid_mass(pts, m, np.zeros(3))
+    assert np.allclose(M[:3, :3], np.eye(3))
+    assert np.allclose(M[:3, 3:], 0, atol=1e-9)
+    assert np.diag(M[3:, 3:]) == pytest.approx([(b * b + c * c) / 12, (a * a + c * c) / 12, (a * a + b * b) / 12],
+                                               rel=2e-3)
+    # about another point: parallel axes
+    d = np.array([5.0, 0.0, 0.0])
+    M2 = rigid_mass(pts, m, d)
+    assert M2[4, 4] == pytest.approx(M[4, 4] + 25.0, rel=1e-9)
+    assert M2[5, 5] == pytest.approx(M[5, 5] + 25.0, rel=1e-9)
+
+
+def test_rigid_body_on_springs():
+    # a rigid box on one spring through its centre, and a pair that resists rotation
+    pts, m = _box_cloud((30.0, 20.0, 10.0))
+    Mrr = rigid_mass(pts, m * 1e-3, np.zeros(3))            # 1 kg in tonnes
+    base = Base(lam=np.zeros(0), L=np.zeros((0, 6)), Mrr=Mrr, center=np.zeros(3),
+                phi_nozzle=np.zeros((0, 3)), efrac=np.zeros((0, 0)), printed=np.zeros(0, dtype=bool))
+    ex, ey, ez = np.eye(3)
+    hold = [Spring("hold", 1e9, np.zeros(3), d, "carriage") for d in (ey, ez)]
+    hold += [Spring("hold", 1e12, None, d, "carriage", rot=True) for d in (ex, ey)]
+    k = 100.0
+    springs = hold + [Spring("belt", k, np.zeros(3), ex, "carriage"),
+                      Spring("rail bearing", 1e3, np.array([10.0, 0, 0]), ey, "carriage"),
+                      Spring("rail bearing", 1e3, np.array([-10.0, 0, 0]), ey, "carriage")]
+    red = solve(base, springs)
+    f_x = np.sqrt(k / 1e-3) / (2 * np.pi)
+    f_rot = np.sqrt(2 * 1e3 * 100.0 / Mrr[5, 5]) / (2 * np.pi)
+    assert red.freqs[0] == pytest.approx(f_x, rel=1e-6)
+    assert red.freqs[1] == pytest.approx(f_rot, rel=1e-4)
+    assert red.gamma[0, 0] ** 2 == pytest.approx(1e-3, rel=1e-6)      # all the mass moves in X
+    assert sum(red.energy[0].values()) == pytest.approx(0.5 * (2 * np.pi * f_x) ** 2, rel=1e-6)

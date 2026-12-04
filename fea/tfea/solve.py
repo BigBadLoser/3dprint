@@ -14,7 +14,6 @@ from .model import Model
 
 # gmsh -> Abaqus/CalculiX node order for 10-node tets (last two mid-edge nodes swap)
 _TET10 = [0, 1, 2, 3, 4, 5, 6, 7, 9, 8]
-_GROUND_OFFSET = 100.0   # mm; length of the two-node spring elements
 
 
 @dataclass
@@ -23,18 +22,23 @@ class Layout:
     n_mesh: int
     ref: list[int]              # per cluster
     rot: list[int]              # per cluster
-    support: list[int]          # per support: node on the structure
-    support_far: list[int]      # per support: node at the other end of the spring
-    gantry: dict | None         # {"ref", "rot", "springs": [(node id, dof 0..2, k, label)]}
+    hold: list[tuple[int, int, float]]   # springs clamping the rail block: (node, dof 0..2, k)
     nozzle: int
-    sensor: int | None          # node standing in for the accelerometer
     out_nodes: np.ndarray       # zero-based mesh nodes written to the .frd
 
 
-_HOLD = 1.0e7   # N/mm: stands in for a fixed direction
+# Stiff enough that the rail block does not move, soft enough that the force and
+# moment it takes can still be read from its displacement.
+HOLD_K = 1.0e9       # N/mm
+HOLD_KR = 1.0e12     # N mm/rad
 
 
 def write_deck(model: Model, path: str, n_modes: int, materials: dict = MATERIALS) -> Layout:
+    """Modal analysis of the toolhead with its rail block clamped.
+
+    Belts, rail bearing and gantry are not in this model: they are added
+    afterwards (reduce.py), which is exact and makes them cheap to change.
+    """
     nodes = model.nodes
     n_mesh = len(nodes)
     extra: list[np.ndarray] = []
@@ -54,36 +58,14 @@ def write_deck(model: Model, path: str, n_modes: int, materials: dict = MATERIAL
             ids.append(nid)
             mass_elems.append((nid, m))
         cl_sets.append(ids)
-    support_nodes, far_nodes, ground_nodes, gantry_nodes = [], [], [], []
-    for s in model.supports:
-        a = add(s["point"])
-        g = add(s["point"] + _GROUND_OFFSET * s["dir"])
-        cl_sets[s["cluster"]].append(a)
-        support_nodes.append(a)
-        far_nodes.append(g)
-        (gantry_nodes if s.get("to") == "gantry" else ground_nodes).append(g)
-    gantry = None
-    if model.gantry is not None:
-        gm = model.gantry
-        dof = lambda v: int(np.argmax(np.abs(v)))
-        along = np.cross(gm.travel, gm.up)
-        gref, grot, gmass = add(gm.point), add(gm.point), add(gm.point)
-        gantry_nodes.append(gmass)
-        mass_elems.append((gmass, gm.mass * 1e-6))
-        gantry = {"ref": gref, "rot": grot, "springs": [
-            (gref, dof(along), _HOLD, "hold"),
-            (gref, dof(gm.travel), gm.k_travel, "gantry on its belts"),
-            (gref, dof(gm.up), gm.k_up, "X beam bending"),
-            (grot, dof(along), gm.k_twist, "X beam twisting"),
-            (grot, dof(gm.travel), gm.k_tilt_travel, "X beam bending"),
-            (grot, dof(gm.up), gm.k_tilt_up, "X beam bending")]}
     if model.nozzle_cluster is not None:
         nozzle = add(model.nozzle)
         cl_sets[model.nozzle_cluster].append(nozzle)
     else:
         nozzle = model.nozzle_node + 1
+    ci = model.carriage
+    hold = [(ref[ci], d, HOLD_K) for d in range(3)] + [(rot[ci], d, HOLD_KR) for d in range(3)]
 
-    sensor = model.sensor_node + 1 if model.sensor_node is not None else None
     allnodes = np.vstack([nodes] + [e[None, :] for e in extra]) if extra else nodes
     lines.append("*NODE, NSET=NALL")
     lines += [f"{i + 1},{x:.6f},{y:.6f},{z:.6f}" for i, (x, y, z) in enumerate(allnodes)]
@@ -111,16 +93,10 @@ def write_deck(model: Model, path: str, n_modes: int, materials: dict = MATERIAL
             eid += 1
             lines.append(f"{eid},{int(i) + 1}")
         lines += [f"*MASS, ELSET=SM{k}", f"{m:.6e}"]
-    # springs to ground
-    for k, (s, a, g) in enumerate(zip(model.supports, support_nodes, far_nodes)):
+    for k, (nid, d, kk) in enumerate(hold):
         eid += 1
-        lines += [f"*ELEMENT, TYPE=SPRINGA, ELSET=SP{k}", f"{eid},{a},{g}",
-                  f"*SPRING, ELSET=SP{k}", "", f"{s['k']:.6e}"]
-
-    for k, (nid, d, kk, _) in enumerate(gantry["springs"] if gantry else []):
-        eid += 1
-        lines += [f"*ELEMENT, TYPE=SPRING1, ELSET=GS{k}", f"{eid},{nid}",
-                  f"*SPRING, ELSET=GS{k}", f"{d + 1}", f"{kk:.6e}"]
+        lines += [f"*ELEMENT, TYPE=SPRING1, ELSET=HS{k}", f"{eid},{nid}",
+                  f"*SPRING, ELSET=HS{k}", f"{d + 1}", f"{kk:.6e}"]
 
     def nset(name, ids):
         lines.append(f"*NSET, NSET={name}")
@@ -128,19 +104,13 @@ def write_deck(model: Model, path: str, n_modes: int, materials: dict = MATERIAL
         for i in range(0, len(ids), 12):
             lines.append(",".join(map(str, ids[i:i + 12])))
 
-    for ci, ids in enumerate(cl_sets):
-        nset(f"C{ci}", ids)
-        lines.append(f"*RIGID BODY, NSET=C{ci}, REF NODE={ref[ci]}, ROT NODE={rot[ci]}")
-    if gantry:
-        nset("GANTRY", gantry_nodes)
-        lines.append(f"*RIGID BODY, NSET=GANTRY, REF NODE={gantry['ref']}, ROT NODE={gantry['rot']}")
-    nset("GROUND", ground_nodes)
-    lines += ["*BOUNDARY", "GROUND,1,3"]
+    for cj, ids in enumerate(cl_sets):
+        nset(f"C{cj}", ids)
+        lines.append(f"*RIGID BODY, NSET=C{cj}, REF NODE={ref[cj]}, ROT NODE={rot[cj]}")
 
     out = np.unique(np.concatenate([b.surf_tris.ravel() for _, b in live_bodies]))
     nset("NOUT", (out + 1).tolist())
-    nset("NPROBE", ref + rot + support_nodes + far_nodes + [nozzle]
-         + ([gantry["ref"], gantry["rot"]] if gantry else []) + ([sensor] if sensor else []))
+    nset("NPROBE", ref + rot + [nozzle])
 
     lines += ["*STEP", "*FREQUENCY", f"{n_modes}",
               "*NODE FILE, NSET=NOUT", "U", "*NODE PRINT, NSET=NPROBE", "U"]
@@ -149,7 +119,7 @@ def write_deck(model: Model, path: str, n_modes: int, materials: dict = MATERIAL
     lines.append("*END STEP")
     with open(path, "w") as f:
         f.write("\n".join(lines) + "\n")
-    return Layout(n_mesh, ref, rot, support_nodes, far_nodes, gantry, nozzle, sensor, out)
+    return Layout(n_mesh, ref, rot, hold, nozzle, out)
 
 
 def run_ccx(workdir: str, job: str = "model", threads: int | None = None, progress=lambda m: None):
