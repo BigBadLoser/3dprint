@@ -11,6 +11,7 @@ from .cad import Part, load_step
 from .classify import Role, classify, materials_for, part_mass_g
 from .detect import Fastener, fastener_axis, find_overlaps, find_nozzle, rail_frame
 from .frf import transmissibility
+from .gantry import belt_stiffness, make_gantry, pick_rail, rail_block_stiffness
 from .shaper import recommend
 from .model import G_TO_T, build_model
 from .solve import parse_dat, parse_frd_modes, run_ccx, write_deck
@@ -28,12 +29,22 @@ DEFAULT_PARAMS = {
     "contact_tol": 0.5,        # mm: how close a rigid part must be to count as seated
     "bond_tol": 1.0,           # mm: fallback bonding of parts no screw holds
     "mass_tol": 1.0,           # mm: non-structural mass sticks to nodes this close
-    # supports (N/mm). These are estimates until calibrated against a measurement.
-    "k_rail_radial": 20000.0,  # rail block, normal to the rail mounting face
-    "k_rail_lateral": 15000.0, # rail block, across the rail
+    # printed parts: filament and how much of the CAD volume is plastic
+    "printed_material": "ASA",
+    "printed_fill": 0.8,
+    # supports. None means: work it out from published data (see gantry.py).
+    "k_rail_radial": None,     # N/mm rail block, normal to the rail mounting face (HIWIN catalogue)
+    "k_rail_lateral": None,    # N/mm rail block, across the rail
     "bearing_span": 0.6,       # fraction of the block length the ball rows act over
-    "k_belt": 60.0,            # belt, along the rail
+    "belt_width": 6.0,         # mm, GT2
+    "k_belt": None,            # N/mm the toolhead feels along the rail (from belt width and span)
+    "k_belt_y": None,          # N/mm the gantry feels in its travel direction (default: same)
     "belt_point": None,        # where the belt holds the toolhead; default: rail block
+    # gantry: "auto" = X beam from the CAD or a standard 2020 + MGN12; "fixed" = rail held rigidly
+    "gantry": "auto",
+    "beam_span": None,         # mm between the beam's supports; default: the beam's length
+    "beam_position": 0.5,      # where along the span the toolhead sits (0.5 = middle, the softest)
+    "gantry_extra_mass_g": 300.0,   # XY joints, idlers and Y carriages that move with the beam
     # response
     "damping": 0.03,           # modal damping ratio
     "f_max": 300.0,            # Hz
@@ -110,6 +121,16 @@ def auto_setup(parts: list[Part], progress=lambda m: None) -> dict:
             "params": dict(DEFAULT_PARAMS)}
 
 
+def resolve_params(setup: dict, frame) -> dict:
+    """Defaults filled in, and the values that depend on the assembly worked out."""
+    params = {**DEFAULT_PARAMS, **{k: v for k, v in setup.get("params", {}).items()}}
+    if frame is not None:
+        k = rail_block_stiffness(frame.block_length)
+        params["k_rail_radial"] = params["k_rail_radial"] or k
+        params["k_rail_lateral"] = params["k_rail_lateral"] or params["k_rail_radial"]
+    return params
+
+
 def _roles(setup: dict) -> dict[int, Role]:
     return {int(pid): Role(**r) for pid, r in setup["roles"].items()}
 
@@ -129,7 +150,7 @@ def detect_features(parts: list[Part], setup: dict) -> dict:
                 fasteners.append(f)
     block = [p for p in parts if roles[p.id].role == "carriage"]
     rails = [p for p in parts if roles[p.id].role == "ground" and roles[p.id].kind == "linear rail"]
-    frame = rail_frame(block, rails[0] if rails else None) if block else None
+    frame = rail_frame(block, pick_rail(rails)) if block else None
     if frame is None:
         warnings.append("no linear rail block found: mark the part that rides on the rail as 'carriage'")
     hot = [p for p in parts if roles[p.id].kind == "hotend" and roles[p.id].role != "ignore"]
@@ -169,7 +190,11 @@ def summarize_setup(parts: list[Part], setup: dict, feats: dict) -> dict:
         out = d - (d @ fr.axis) * fr.axis - (d @ up) * up
         offset = {"along_rail": float(d @ fr.axis), "out": float(np.linalg.norm(out)), "up": float(d @ up),
                   "distance": float(np.linalg.norm(d - (d @ fr.axis) * fr.axis))}
+    assumed = resolve_params(setup, feats["frame"])
+    if assumed["k_belt"] is None:
+        assumed["k_belt"] = round(belt_stiffness(float(assumed["belt_width"]), float(assumed["beam_span"] or 370.0)), 1)
     return {"parts": rows,
+            "assumed": {k: assumed[k] for k in ("k_belt", "k_rail_radial", "k_rail_lateral")},
             "com_offset": offset,
             "fasteners": [f.to_json() for f in feats["fasteners"]],
             "frame": feats["frame"].to_json() if feats["frame"] else None,
@@ -183,12 +208,21 @@ def analyze(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
     """Mesh, solve and post-process. Writes results.json and modes.npz into workdir."""
     os.makedirs(workdir, exist_ok=True)
     t0 = time.time()
-    params = {**DEFAULT_PARAMS, **setup.get("params", {})}
     feats = detect_features(parts, setup)
     if feats["frame"] is None:
         raise ValueError(feats["warnings"][-1])
+    params = resolve_params(setup, feats["frame"])
+    gantry = make_gantry(parts, feats["roles"], feats["frame"], params, cache_dir, progress)
+    if params["k_belt"] is None:
+        params["k_belt"] = belt_stiffness(float(params["belt_width"]),
+                                          gantry.span if gantry else float(params.get("beam_span") or 370.0))
     model = build_model(parts, feats["roles"], feats["fasteners"], feats["frame"], feats["nozzle"],
                         params, cache_dir, progress)
+    if gantry is not None:
+        model.gantry = gantry
+        for s in model.supports:
+            if s["kind"] != "belt":
+                s["to"] = "gantry"
     layout = write_deck(model, os.path.join(workdir, "model.inp"), int(params["n_modes"]),
                         materials_for(params))
     t_mesh = time.time() - t0
@@ -212,6 +246,12 @@ def analyze(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
         n = len(keep)
 
     axis, radial, lateral = feats["frame"].axis, feats["frame"].radial, feats["frame"].lateral
+    # the two directions the printer shakes the toolhead in: along the rail, and
+    # the gantry's own travel (horizontal, square to the rail)
+    travel = np.cross(np.asarray(params["up"], dtype=float), axis)
+    if np.linalg.norm(travel) < 0.5:        # rail runs vertically: no sideways gantry travel to speak of
+        travel = feats["frame"].radial.copy()
+    travel /= np.linalg.norm(travel)
     omega2 = (2 * np.pi * freqs) ** 2
     # instances of the same part share a name: number them so each keeps its own entry
     label, seen = {}, {}
@@ -220,15 +260,31 @@ def analyze(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
         seen[name] = seen.get(name, 0) + 1
         label[bi] = name if seen[name] == 1 else f"{name} ({seen[name]})"
     modes, bad_energy = [], []
+    gamma = np.zeros((n, 3))
     for k in range(n):
         pr = probes[k]
         noz = np.array(pr[layout.nozzle])
         # strain energy split: solids from CalculiX, springs from their stretch
         e_body = {label[bi]: energy[k].get(f"B{bi}", 0.0) for bi in live} if k < len(energy) else {}
         e_spring = {"rail bearing": 0.0, "belt": 0.0}
-        for s, nid in zip(model.supports, layout.support):
-            stretch = float(np.array(pr[nid]) @ s["dir"])
+        # Net force the supports put on the ground gives the participation factor
+        # exactly: gamma = r'M phi = r'K phi / w^2. (CalculiX's own factors count
+        # the rotation of rigid bodies as if it were translation.)
+        force = np.zeros(3)
+        for s, nid, far in zip(model.supports, layout.support, layout.support_far):
+            grounded = s.get("to") != "gantry"
+            stretch = float((np.array(pr[nid]) - (0.0 if grounded else np.array(pr[far]))) @ s["dir"])
             e_spring["belt" if s["kind"] == "belt" else "rail bearing"] += 0.5 * s["k"] * stretch ** 2
+            if grounded:
+                force += s["k"] * stretch * s["dir"]
+        if layout.gantry:
+            for nid, d, kk, name in layout.gantry["springs"]:
+                u = float(pr[nid][d])
+                if name != "hold":
+                    e_spring[name] = e_spring.get(name, 0.0) + 0.5 * kk * u * u
+                if nid == layout.gantry["ref"]:
+                    force[d] += kk * u
+        gamma[k] = force / omega2[k]
         total = sum(e_body.values()) + sum(e_spring.values())
         split = {**e_spring, **e_body}
         split = {name: v / total for name, v in sorted(split.items(), key=lambda kv: -kv[1])
@@ -245,7 +301,7 @@ def analyze(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
             "nozzle": noz.tolist(),
             "nozzle_dir": {"along_rail": float(noz @ axis), "across_rail": float(noz @ radial),
                            "third": float(noz @ lateral)},
-            "participation": part[k, :3].tolist() if len(part) > k else None,
+            "participation": gamma[k].tolist(),
             "energy": split,
             # all strain energy accounted for should equal 1/2 w^2 for unit modal mass
             "energy_check": float(check),
@@ -257,9 +313,8 @@ def analyze(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
     f = np.linspace(1.0, params["f_max"], 600)
     phi_noz = np.array([m["nozzle"] for m in modes])
     frf = {}
-    for label, d in (("x", axis), ("y", radial)):
-        gamma = part[:, :3] @ d
-        frf[label] = np.abs(transmissibility(f, freqs, phi_noz @ d, gamma, params["damping"])).tolist()
+    for label, d in (("x", axis), ("y", travel)):
+        frf[label] = np.abs(transmissibility(f, freqs, phi_noz @ d, gamma @ d, params["damping"])).tolist()
 
     rigid = []
     for ci, c in enumerate(model.clusters):
@@ -301,7 +356,8 @@ def analyze(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
         # what Klipper's SHAPER_CALIBRATE would suggest if it measured this response
         "shaper": {label: recommend(f, np.square(frf[label])) for label in frf},
         "rigid": rigid,
-        "frame": feats["frame"].to_json(),
+        "frame": {**feats["frame"].to_json(), "travel": travel.tolist()},
+        "gantry": gantry.to_json() if gantry else None,
         "nozzle": model.nozzle.tolist(),
         "warnings": feats["warnings"] + model.warnings + extra_warnings,
         "params": params,

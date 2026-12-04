@@ -24,8 +24,13 @@ class Layout:
     ref: list[int]              # per cluster
     rot: list[int]              # per cluster
     support: list[int]          # per support: node on the structure
+    support_far: list[int]      # per support: node at the other end of the spring
+    gantry: dict | None         # {"ref", "rot", "springs": [(node id, dof 0..2, k, label)]}
     nozzle: int
     out_nodes: np.ndarray       # zero-based mesh nodes written to the .frd
+
+
+_HOLD = 1.0e7   # N/mm: stands in for a fixed direction
 
 
 def write_deck(model: Model, path: str, n_modes: int, materials: dict = MATERIALS) -> Layout:
@@ -48,13 +53,29 @@ def write_deck(model: Model, path: str, n_modes: int, materials: dict = MATERIAL
             ids.append(nid)
             mass_elems.append((nid, m))
         cl_sets.append(ids)
-    support_nodes, ground_nodes = [], []
+    support_nodes, far_nodes, ground_nodes, gantry_nodes = [], [], [], []
     for s in model.supports:
         a = add(s["point"])
         g = add(s["point"] + _GROUND_OFFSET * s["dir"])
         cl_sets[s["cluster"]].append(a)
         support_nodes.append(a)
-        ground_nodes.append(g)
+        far_nodes.append(g)
+        (gantry_nodes if s.get("to") == "gantry" else ground_nodes).append(g)
+    gantry = None
+    if model.gantry is not None:
+        gm = model.gantry
+        dof = lambda v: int(np.argmax(np.abs(v)))
+        along = np.cross(gm.travel, gm.up)
+        gref, grot, gmass = add(gm.point), add(gm.point), add(gm.point)
+        gantry_nodes.append(gmass)
+        mass_elems.append((gmass, gm.mass * 1e-6))
+        gantry = {"ref": gref, "rot": grot, "springs": [
+            (gref, dof(along), _HOLD, "hold"),
+            (gref, dof(gm.travel), gm.k_travel, "gantry on its belts"),
+            (gref, dof(gm.up), gm.k_up, "X beam bending"),
+            (grot, dof(along), gm.k_twist, "X beam twisting"),
+            (grot, dof(gm.travel), gm.k_tilt_travel, "X beam bending"),
+            (grot, dof(gm.up), gm.k_tilt_up, "X beam bending")]}
     if model.nozzle_cluster is not None:
         nozzle = add(model.nozzle)
         cl_sets[model.nozzle_cluster].append(nozzle)
@@ -89,10 +110,15 @@ def write_deck(model: Model, path: str, n_modes: int, materials: dict = MATERIAL
             lines.append(f"{eid},{int(i) + 1}")
         lines += [f"*MASS, ELSET=SM{k}", f"{m:.6e}"]
     # springs to ground
-    for k, (s, a, g) in enumerate(zip(model.supports, support_nodes, ground_nodes)):
+    for k, (s, a, g) in enumerate(zip(model.supports, support_nodes, far_nodes)):
         eid += 1
         lines += [f"*ELEMENT, TYPE=SPRINGA, ELSET=SP{k}", f"{eid},{a},{g}",
                   f"*SPRING, ELSET=SP{k}", "", f"{s['k']:.6e}"]
+
+    for k, (nid, d, kk, _) in enumerate(gantry["springs"] if gantry else []):
+        eid += 1
+        lines += [f"*ELEMENT, TYPE=SPRING1, ELSET=GS{k}", f"{eid},{nid}",
+                  f"*SPRING, ELSET=GS{k}", f"{d + 1}", f"{kk:.6e}"]
 
     def nset(name, ids):
         lines.append(f"*NSET, NSET={name}")
@@ -103,12 +129,16 @@ def write_deck(model: Model, path: str, n_modes: int, materials: dict = MATERIAL
     for ci, ids in enumerate(cl_sets):
         nset(f"C{ci}", ids)
         lines.append(f"*RIGID BODY, NSET=C{ci}, REF NODE={ref[ci]}, ROT NODE={rot[ci]}")
+    if gantry:
+        nset("GANTRY", gantry_nodes)
+        lines.append(f"*RIGID BODY, NSET=GANTRY, REF NODE={gantry['ref']}, ROT NODE={gantry['rot']}")
     nset("GROUND", ground_nodes)
     lines += ["*BOUNDARY", "GROUND,1,3"]
 
     out = np.unique(np.concatenate([b.surf_tris.ravel() for _, b in live_bodies]))
     nset("NOUT", (out + 1).tolist())
-    nset("NPROBE", ref + rot + support_nodes + [nozzle])
+    nset("NPROBE", ref + rot + support_nodes + far_nodes + [nozzle]
+         + ([gantry["ref"], gantry["rot"]] if gantry else []))
 
     lines += ["*STEP", "*FREQUENCY", f"{n_modes}",
               "*NODE FILE, NSET=NOUT", "U", "*NODE PRINT, NSET=NPROBE", "U"]
@@ -117,7 +147,7 @@ def write_deck(model: Model, path: str, n_modes: int, materials: dict = MATERIAL
     lines.append("*END STEP")
     with open(path, "w") as f:
         f.write("\n".join(lines) + "\n")
-    return Layout(n_mesh, ref, rot, support_nodes, nozzle, out)
+    return Layout(n_mesh, ref, rot, support_nodes, far_nodes, gantry, nozzle, out)
 
 
 def run_ccx(workdir: str, job: str = "model", threads: int | None = None, progress=lambda m: None):

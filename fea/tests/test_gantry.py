@@ -1,0 +1,57 @@
+"""Beam section properties and the springs the gantry gives the rail block."""
+import numpy as np
+
+from tfea.gantry import belt_stiffness, gantry_springs, section_from_grid, torsion_stiffness
+
+
+def grid(mask, value):
+    return np.where(mask, value, 0.0)
+
+
+def test_solid_square_torsion_constant():
+    h, a = 0.1, 10.0
+    m = np.ones((100, 100), dtype=bool)
+    J = torsion_stiffness(np.pad(grid(m, 1.0), 1), h)
+    assert abs(J / a ** 4 - 0.1406) < 0.003
+
+
+def test_closed_tube_follows_bredt():
+    h, a, t = 0.1, 20.0, 1.0
+    m = np.ones((200, 200), dtype=bool)
+    m[10:-10, 10:-10] = False
+    J = torsion_stiffness(np.pad(grid(m, 1.0), 1), h)
+    mid = a - t
+    bredt = 4 * (mid * mid) ** 2 * t / (4 * mid)
+    assert abs(J / bredt - 1) < 0.06            # Bredt is the thin-wall limit
+
+
+def test_slitting_a_tube_destroys_its_torsion_stiffness():
+    h = 0.1
+    m = np.ones((200, 200), dtype=bool)
+    m[10:-10, 10:-10] = False
+    closed = torsion_stiffness(np.pad(grid(m, 1.0), 1), h)
+    m[95:105, :10] = False                       # a T-slot-like opening
+    slit = torsion_stiffness(np.pad(grid(m, 1.0), 1), h)
+    assert slit < closed / 20
+
+
+def test_rectangle_bending_and_mass():
+    h = 0.25
+    m = np.ones((80, 40), dtype=bool)            # 20 x 10 mm
+    s = section_from_grid(grid(m, 70000.0), grid(m, 26000.0), grid(m, 2.7), h)
+    assert abs(s.EI_u / (70000 * 10 * 20 ** 3 / 12) - 1) < 1e-3
+    assert abs(s.EI_v / (70000 * 20 * 10 ** 3 / 12) - 1) < 1e-3
+    assert abs(s.mass_per_mm - 2.7e-3 * 200) < 1e-6
+
+
+def test_midspan_springs_match_the_textbook():
+    k = gantry_springs(EI_travel=2e9, EI_up=7e8, GJ=2e8, span=400.0, position=200.0, k_belt_y=1e12)
+    assert abs(k["k_up"] - 48 * 7e8 / 400 ** 3) < 1e-6
+    assert abs(k["k_travel"] / (48 * 2e9 / 400 ** 3) - 1) < 1e-6
+    assert abs(k["k_twist"] - 4 * 2e8 / 400) < 1e-6
+    assert abs(k["k_tilt_travel"] - 12 * 7e8 / 400) < 1e-6
+
+
+def test_wider_belt_is_stiffer_but_the_motor_caps_it():
+    k6, k9 = belt_stiffness(6, 370), belt_stiffness(9, 370)
+    assert 70 < k6 < 110 and 1.3 < k9 / k6 < 1.5

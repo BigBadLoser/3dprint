@@ -9,16 +9,22 @@ const ROLE_LABEL = {
   carriage: 'Rail block', ground: 'Rail / frame', ignore: 'Ignored',
 };
 const PARAMS = [
-  ['k_belt', 'Belt stiffness (N/mm)'],
+  ['printed_fill', 'How solid the prints are (0.8 = 4 walls, 40 % infill)'],
+  ['printed_E', 'Printed part modulus, as meshed (MPa)'],
+  ['printed_density', 'Printed part density, as meshed (g/cm³)'],
+  ['belt_width', 'Belt width (mm)'],
+  ['k_belt', 'Belt stiffness at the toolhead (N/mm)'],
   ['k_rail_radial', 'Rail block stiffness, into rail (N/mm)'],
   ['k_rail_lateral', 'Rail block stiffness, across rail (N/mm)'],
-  ['printed_E', 'Printed part modulus (MPa)'],
-  ['printed_density', 'Printed part density (g/cm³)'],
+  ['beam_span', 'X beam span (mm)'],
+  ['gantry_extra_mass_g', 'Gantry mass besides beam and rail (g)'],
   ['clamp_cone_deg', 'Screw grip spread (°, 0 = under the head only, 30 = ideal joint)'],
   ['damping', 'Damping ratio'],
   ['mesh_size', 'Mesh size (mm)'],
   ['n_modes', 'Number of modes'],
 ];
+// values worked out from the assembly or from data sheets are shown as placeholders
+const FILAMENTS = ['ASA', 'ABS', 'PETG', 'PLA', 'PC'];
 
 const state = {
   projects: [], id: null, compareId: null, summary: null, setup: null, results: null, compare: null,
@@ -335,7 +341,8 @@ function renderDetected() {
     <dt>Structural parts</dt><dd>${s.parts.filter((p) => p.role === 'mesh').length}</dd>
     <dt>Screws</dt><dd>${s.fasteners.length}</dd>
     <dt>Rail</dt><dd>${f ? `travels along ${axisName(f.axis)}, block ${fmt(f.block_length, 0)} mm long` : 'not found'}</dd>
-    <dt>Nozzle</dt><dd>${s.nozzle.map((x) => fmt(x)).join(', ')} mm</dd></dl>
+    <dt>Nozzle</dt><dd>${s.nozzle.map((x) => fmt(x)).join(', ')} mm</dd>
+    ${state.results?.gantry ? `<dt>X beam</dt><dd>${escapeHtml(state.results.gantry.source)}; ${fmt(state.results.gantry.span, 0)} mm span, ${fmt(state.results.gantry.mass, 0)} g moving in Y</dd>` : ''}</dl>
     ${variantsHtml()}
     ${warn.length ? `<details class="warnings"><summary>${warn.length} note${warn.length > 1 ? 's' : ''} about this model</summary>
       <ul class="warnings">${warn.map((w) => `<li>${escapeHtml(w)}</li>`).join('')}</ul></details>` : ''}`;
@@ -371,20 +378,32 @@ $('detected').addEventListener('click', async (ev) => {
 
 function renderParams() {
   if (!state.setup) return;
-  const p = state.setup.params, mats = state.summary?.materials?.printed;
-  const val = (k) => (k === 'printed_E' ? (p.printed_E ?? mats?.E) : k === 'printed_density' ? (p.printed_density ?? mats?.density) : p[k]);
-  $('params').innerHTML = PARAMS.map(([k, label]) =>
-    `<label for="p-${k}">${label}</label><input id="p-${k}" type="number" step="any" value="${val(k) ?? ''}">`).join('')
-    + '<div class="note">Stiffness and material values are estimates until calibrated against a measured resonance test. Use the same values for every design you compare.</div>';
+  const p = state.setup.params, sum = state.summary || {};
+  const auto = { printed_E: sum.materials?.printed?.E, printed_density: sum.materials?.printed?.density,
+    ...(sum.assumed || {}), beam_span: state.results?.gantry?.span };
+  const num = (v) => (typeof v === 'number' ? +v.toPrecision(4) : '');
+  $('params').innerHTML = `<label for="p-printed_material">Printed material</label>
+    <select id="p-printed_material">${FILAMENTS.map((m) => `<option ${m === (p.printed_material || 'ASA') ? 'selected' : ''}>${m}</option>`).join('')}</select>
+    <label for="p-gantry">X beam</label>
+    <select id="p-gantry"><option value="auto" ${p.gantry !== 'fixed' ? 'selected' : ''}>flexes (from the CAD, or a 2020 + MGN12)</option>
+      <option value="fixed" ${p.gantry === 'fixed' ? 'selected' : ''}>held rigid</option></select>`
+    + PARAMS.map(([k, label]) =>
+      `<label for="p-${k}">${label}</label><input id="p-${k}" type="number" step="any" value="${p[k] ?? ''}" placeholder="${num(auto[k])}">`).join('')
+    + '<div class="note">Empty fields use the value shown in grey: from the filament data sheet, the rail maker\'s catalogue, the belt maker\'s data or the CAD. Type a number to override, clear it to go back. Use the same values for every design you compare.</div>';
 }
 $('apply-params').addEventListener('click', async () => {
+  const p = state.setup.params;
   for (const [k] of PARAMS) {
-    const v = parseFloat($(`p-${k}`).value);
-    if (Number.isFinite(v) && (v > 0 || (k === 'clamp_cone_deg' && v === 0))) state.setup.params[k] = k === 'n_modes' ? Math.round(v) : v;
+    const raw = $(`p-${k}`).value.trim(), v = parseFloat(raw);
+    if (raw === '') p[k] = k in AUTO_PARAMS ? null : p[k];
+    else if (Number.isFinite(v) && (v > 0 || (k === 'clamp_cone_deg' && v === 0))) p[k] = k === 'n_modes' ? Math.round(v) : v;
   }
+  p.printed_material = $('p-printed_material').value;
+  p.gantry = $('p-gantry').value;
   await saveSetup();
   toast('Assumptions saved. Run the analysis to see their effect.');
 });
+const AUTO_PARAMS = { printed_E: 1, printed_density: 1, k_belt: 1, k_rail_radial: 1, k_rail_lateral: 1, beam_span: 1 };
 
 function renderStatus(st) {
   const line = $('status-line'), running = st.state === 'running';
@@ -451,8 +470,9 @@ function renderResults() {
   const cmp = state.compare, name = (id) => state.projects.find((p) => p.id === id)?.name || '';
   const charts = $('charts');
   charts.innerHTML = '';
-  const ax = axisName(res.frame.axis), across = axisName(res.frame.radial);
-  for (const [key, label] of [['x', `Shaken along the rail (${ax})`], ['y', `Shaken across the rail (${across})`]]) {
+  const ax = axisName(res.frame.axis), across = axisName(res.frame.travel || res.frame.radial);
+  const yLabel = res.gantry ? `Gantry move (${across})` : `Rail shaken sideways (${across})`;
+  for (const [key, label] of [['x', `Move along the rail (${ax})`], ['y', yLabel]]) {
     const series = [{ name: name(state.id), color: css('--series-1'), y: res.frf[key] }];
     if (cmp) series.push({ name: name(state.compareId), color: css('--series-2'), y: cmp.frf[key] });
     const meas = res.measured?.[key];
@@ -462,7 +482,7 @@ function renderResults() {
       const k = Math.max(...res.frf[key]) / (Math.max(...amp) || 1);
       series.push({ name: 'measured (scaled)', color: css('--text-secondary'), y: amp.map((v) => v * k) });
     }
-    charts.append(chart(`${label}: nozzle motion ÷ rail motion, same direction`, res.frf.freq_hz, series));
+    charts.append(chart(`${label}: nozzle motion ÷ commanded motion`, res.frf.freq_hz, series));
     const rows = [[name(state.id), res.shaper?.[key]]];
     if (cmp) rows.push([name(state.compareId), cmp.shaper?.[key]]);
     if (meas) rows.push(['measured', meas.shaper]);

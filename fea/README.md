@@ -34,26 +34,30 @@ classification and the shaper suggestion.
 | Rail and travel direction | The rail block is the part named like `MGN12H`; the rail is the long part next to it. The short side of the rail's cross-section is the mounting normal. |
 | Nozzle | Lowest point of the hotend. |
 | Alternates | Design files often carry several options on top of each other (four hotend mounts, a probe carriage over the standard one). When two printed parts occupy the same space, the sub-assemblies they belong to are alternates: one is analysed, the other ignored with its screws and hardware. The one holding the rail block wins, otherwise the bigger one. "Alternates in this file" lists each choice with **Swap** and **Keep both**. |
+| X beam | The long bar the rail is bolted to. Its cross-section is cut from the CAD, with the rail, and turned into bending and torsion stiffness. If the file has no beam, a 2020 extrusion with an MGN12 rail is assumed. |
 | What is not on the toolhead | Screws and hardware that touch nothing on the toolhead (rail screws, a probe dock) are treated as frame. |
 
 ## How the model is built
 
-- **Printed parts** are meshed with second-order tetrahedra and one material
-  (default: E = 1900 MPa, 0.89 g/cm³, standing in for ABS/ASA with walls and infill).
+- **Printed parts** are meshed with second-order tetrahedra and one material.
   A part whose CAD surfaces self-intersect cannot be meshed that way and is meshed
   with 1.25 mm bricks instead. You get a note when that happens.
 - **Motor and hotend** are rigid bodies with their mass and inertia, joined to the
   printed parts by their screws.
 - **Fans, PCBs, inserts, gears** carry mass but no stiffness. Their mass is spread
   over the nodes they sit on.
-- **The rail block** is rigid and held by springs at four points of its footprint,
-  normal to and across the rail, so its pitch, yaw and roll stiffness follow from
-  the block's size. Along the rail it is held by one spring: the belt.
+- **The rail block** is rigid and held to the X beam by springs at four points of
+  its footprint, normal to and across the rail, so its pitch, yaw and roll
+  stiffness follow from the block's size. Along the rail it is held by the belts.
+- **The X beam** is not meshed. Beam theory gives what the rail block feels at
+  mid-span: bending both ways, the tilt that goes with it, and twist. The beam's
+  ends cannot twist or move vertically. In the gantry's travel direction the
+  beam, the rail and the rest of the gantry's mass ride on the Y belts.
 
 Each run gives the natural frequencies, an animation of every mode, where the
-strain energy of each mode sits (which part or joint is doing the flexing), and
-the nozzle's response to shaking the rail in X and in Y. That response is the
-closest thing here to an input shaper graph.
+strain energy of each mode sits (which part, joint, belt or the beam is doing the
+flexing), and the nozzle's response to a commanded move in X and in Y. That
+response is the model's version of an input shaper graph.
 
 Under each response is the **input shaper Klipper would suggest** for it: type,
 frequency and the highest acceleration that keeps smoothing in bounds. It uses
@@ -62,89 +66,79 @@ compare designs by. You can overlay a measured resonance CSV from Klipper
 (`TEST_RESONANCES`) on either chart; it is scaled to the model's peak, and gets
 its own shaper suggestion next to the model's.
 
-## What to trust
+## Where the numbers come from
 
-Compare designs; do not read absolute frequencies as predictions. Four inputs are
-guesses until they are fitted to a measured resonance test:
+Nothing is fitted yet. Defaults come from published data, and every one can be
+overridden under "Model assumptions":
 
-| Assumption | Default | Mostly affects |
+| Input | Default | Source |
 |---|---|---|
-| Belt stiffness | 60 N/mm | the main X peak |
-| Rail block stiffness | 20 000 / 15 000 N/mm | rocking of the toolhead on the rail |
-| Printed modulus and density | 1900 MPa, 0.89 g/cm³ | every structural mode |
-| Screw grip spread | 0° | modes where parts flex against each other |
+| Printed parts | ASA: 2200 MPa, 1.07 g/cm³ solid | filament data sheets (ISO 527 on printed bars: 2450 MPa flat, 2120 upright). ABS, PETG, PLA and PC are selectable. |
+| How solid the prints are | 0.8 | 4 walls, 40 % infill. Scales the modulus and density of the meshed CAD volume: 1760 MPa, 0.86 g/cm³. |
+| Screws, inserts | A2 stainless 8.0, brass 8.5 g/cm³ | mass only; a screw is rigid in the model |
+| Rail block | 63 000 N/mm (MGN12H), 44 000 (MGN12C) | HIWIN MGN catalogue, rigidity at Z0 preload |
+| Belts | 89 N/mm at the toolhead for 6 mm GT2 on a 370 mm beam | Gates PowerGrip GT2 2 mm tensile modulus (18 000 lbf per inch of width), both runs of both CoreXY belts, motor holding stiffness in series. Set the width to 9 for 9 mm belts. |
+| X beam | section read from the CAD | 6063-T5 aluminium, steel rail acting with it. For a 2020 this gives I = 0.748 cm⁴ and J = 0.095 cm⁴; vendors list 0.74 and 0.087. |
+| Gantry mass besides beam and rail | 300 g | a guess: XY joints, idlers, Y carriages |
+| Screw grip spread | 0° | see below |
+| Damping | 3 % | a guess; sets peak heights only |
 
 Screw grip spread is how much of the mating faces around a screw its preload
 holds together. At 0° a screw ties only what is under its head. At 30° (the
 pressure cone of an ideal machined joint) the faces are tied over a zone that
-widens along the screw. It matters a lot for designs built as a stack on long
-screws: the Stealthburner's first flexing mode moves from 195 Hz at 0° to about
-305 Hz at 30°, while Xol's main modes move by 3 to 7 %. Printed parts on heat-set
-inserts sit near the soft end, so 0° is the default. Running a design at both
-ends shows how much its result depends on joint quality.
+widens along the screw. It matters for designs built as a stack on long screws
+such as the Stealthburner. Printed parts on heat-set inserts sit near the soft
+end, so 0° is the default. Running a design at both ends shows how much its
+result depends on joint quality.
 
-They are editable under "Model assumptions". Keep them identical between the
-designs you compare; then their error largely cancels.
+Compare designs with the same assumptions, and the same X beam span: the beam
+in each CAD file may differ in length, which changes belt stiffness and gantry
+mass. Set "X beam span" to your printer's.
 
 Known simplifications:
 
 - A screw ties what it clamps rigidly, and nothing else touches. Real joints are
   softer under the screw and stiffer around it.
-- Parts that press together without a screw are not connected. A part with no
-  screw at all is bonded where it touches a neighbour, and the notes say so.
+- A part with no screw at all is bonded where it touches a neighbour, and the
+  notes say so.
 - The belt is attached at the rail block, not at the real belt clamps.
-- Y shaking moves the rail itself. The gantry and its belts are not modelled, so
-  the Y response shows toolhead modes only. On a real printer the main Y peak is
-  usually the gantry on its belts, so the Y shaper suggestion here is far too
-  optimistic in absolute terms; use it to compare, not to configure.
-- Damping is one number (3 %), so peak heights are indicative only.
+- The gantry is the X beam on ideal supports. Y rails, XY joints and the frame
+  are rigid.
+- The toolhead sits at mid-span.
 - "Up" is assumed to be +Z in the CAD.
+- In the modes table, "vs compare" pairs modes by their number, not by what moves.
 
 Results are reproducible: the same model gives the same numbers every run, and a
 part that did not change between two uploads reuses its mesh. The linear solver
 runs on one thread because CalculiX's multithreaded SPOOLES factorisation gave
-different answers from run to run.
+different answers from run to run. The response curves do not use CalculiX's
+participation factors, which count the rotation of rigid bodies as translation;
+they are worked out from the forces at the supports instead.
 
-## Stock Stealthburner + Clockwork 2 as a baseline
+## Stealthburner + Clockwork 2 against Xol + Sherpa Mini
 
-`Stealthburner_CW2.5_Assembly.step` from the Voron repository, default assumptions,
-about 280 000 nodes, several minutes on four cores:
-
-| Mode | Hz | What moves |
-|---|---|---|
-| 1 | 51 | whole toolhead on the belt (X) |
-| 2 | 96 | toolhead rocking on the rail block; nozzle moves in Y and Z |
-| 4 | 195 | extruder body and motor plate bending, shroud following |
-| 6, 7 | 250, 265 | nozzle swinging in X: extruder body, shroud and rail block |
-
-Modes 3 and 5 are the extruder's tension latch moving on its own.
-
-## Xol (Sherpa Mini, Rapido) against it
-
-`Xol Toolhead Assembly Guide 20240615.step` from the Xol repository. The file
-holds a probe carriage, a CPAP variant and four hotend mounts on top of each
-other; the alternates detection picks the standard carriage and the Rapido mount
-without help. Same default assumptions, about 140 000 nodes.
+`Stealthburner_CW2.5_Assembly.step` from the Voron repository and
+`Xol Toolhead Assembly Guide 20240615.step` from the Xol repository, both with
+default assumptions on a 370 mm 2020 beam with 6 mm belts. The Xol file holds a
+probe carriage, a CPAP variant and four hotend mounts on top of each other; the
+alternates detection picks the standard carriage and a Rapido mount without help.
+About 310 000 and 140 000 nodes, six and four minutes on four cores.
 
 | | Stealthburner + CW2 | Xol + Sherpa Mini |
 |---|---|---|
-| Moving mass | 561 g | 422 g |
+| Toolhead mass | 554 g | 419 g |
 | Centre of mass from the rail block | 35 mm | 25 mm |
-| Whole toolhead on the belt (X) | 51 Hz | 59 Hz |
-| Toolhead rocking on the rail block (Y, Z) | 96 Hz | 119 Hz |
-| First mode with the extruder and motor flexing | 195 Hz | 178 Hz |
-| Suggested shaper, X | ZV 51 Hz, 10 800 mm/s² | EI 61 Hz, 8 000 mm/s² |
+| Gantry on its belts (Y) | 40 Hz | 43 Hz |
+| Toolhead on its belts (X) | 63 Hz | 71 Hz |
+| Toolhead rocking, X beam bending and twisting | 103, 133 Hz | 114, 131 Hz |
+| First mode with the extruder flexing | 204 Hz | 190 Hz |
+| Suggested shaper, X | ZV 63 Hz, 16 900 mm/s² | ZV 71 Hz, 21 800 mm/s² |
+| Suggested shaper, Y | ZV 41 Hz, 6 500 mm/s² | ZV 43 Hz, 7 300 mm/s² |
 
-Xol is a quarter lighter and carries its mass closer to the rail, which is what
-moves the two lowest modes up. What the model holds against it is the extruder:
-a 120 g motor on the small Sherpa Mini housing swings at 178 and 200 Hz and takes
-the nozzle with it, where the Clockwork's modes near 195 to 265 Hz barely move
-the nozzle. That peak is why the suggested X shaper comes out more cautious for
-Xol. Treat it as a pointer to look at, not a verdict: the height of a peak depends
-on damping, which is a guess here, and both models leave out the gantry, which is
-where a heavy toolhead with a long lever does most of its damage on a real
-printer.
-
-Xol also has a toolboard mount that flaps on its own at 71, 121 and 174 Hz
-without moving the nozzle.
-
+Xol comes out ahead on both axes, and the reason is mass: the main peak in each
+direction is the moving mass on the belts, and Xol is a quarter lighter. Flexing
+inside either toolhead shows up only as bumps of 0.1 to 1 times the commanded
+motion, against 15 at the main peak. Real shaper graphs usually show more going
+on above the main peak than that, which says the model's joints, damping or
+gantry supports are still too kind. Fitting them to a measured resonance test is
+the next step.

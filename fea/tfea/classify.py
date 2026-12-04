@@ -20,11 +20,24 @@ import numpy as np
 
 from .cad import Part
 
+# Filament printed solid: (E [MPa], density [g/cm^3]) from manufacturers' data
+# sheets (ISO 527 on printed bars; between the flat and upright values where a
+# sheet gives both, e.g. ASA 2450 / 2120 MPa).
+FILAMENTS: dict[str, tuple[float, float]] = {
+    "ASA": (2200.0, 1.07),
+    "ABS": (2200.0, 1.04),
+    "PETG": (2000.0, 1.27),
+    "PLA": (3300.0, 1.24),
+    "PC": (2300.0, 1.20),
+}
+# A part printed with 4 walls and 40 % infill holds about this fraction of the
+# plastic its CAD volume would. Modulus and density of the meshed solid are
+# scaled by it.
+PRINT_FILL = 0.8
+
 # name -> (E [MPa], nu, density [g/cm^3])
 MATERIALS: dict[str, tuple[float, float, float]] = {
-    # Printed ABS/ASA at ~4 walls / 40% infill: solid mesh with knocked-down
-    # modulus and density. These two numbers are the main calibration knobs.
-    "printed": (1900.0, 0.35, 0.89),
+    "printed": (FILAMENTS["ASA"][0] * PRINT_FILL, 0.35, FILAMENTS["ASA"][1] * PRINT_FILL),
     "abs_solid": (2200.0, 0.35, 1.05),
     "aluminum": (69000.0, 0.33, 2.70),
     "steel": (200000.0, 0.29, 7.85),
@@ -83,7 +96,7 @@ RULES: list[Rule] = [
     Rule(r"thumb ?screw|set ?screw|grub|din ?91[3-6]|iso ?402[6-9]|\bpin\b|dowel", "mass", "hardware",
          density=7.85, scope="leaf", max_volume=4000),
     Rule(r"\bm\d+(\.\d+)?\s*x\s*\d+|shcs|bhcs|fhcs|\bscrews?\b|\bbolts?\b|din ?912|iso ?4762|iso ?7380|iso ?10642",
-         "fastener", "screw", density=7.85, scope="leaf", max_volume=6000),
+         "fastener", "screw", density=8.0, scope="leaf", max_volume=6000),   # A2 stainless
     Rule(r"insert|heat ?set", "mass", "heat-set insert", density=8.5, scope="leaf", max_volume=500),
     Rule(r"\bnut\b|hexnut|washer|magnet|bearing|stift|spring|\bdin\b|\biso\b|shaft|gear|collet|grab ring|plunger",
          "mass", "hardware", density=7.85, scope="leaf", max_volume=4000),
@@ -163,10 +176,12 @@ def classify(part: Part) -> Role:
 
 
 def materials_for(params: dict) -> dict[str, tuple[float, float, float]]:
-    """Material table with the user's printed-part overrides applied."""
+    """Material table with the chosen filament and any overrides applied."""
     mats = dict(MATERIALS)
-    E, nu, rho = mats["printed"]
-    mats["printed"] = (float(params.get("printed_E") or E), nu, float(params.get("printed_density") or rho))
+    E, rho = FILAMENTS.get(str(params.get("printed_material") or "ASA").upper(), FILAMENTS["ASA"])
+    fill = float(params.get("printed_fill") or PRINT_FILL)
+    mats["printed"] = (float(params.get("printed_E") or E * fill), mats["printed"][1],
+                       float(params.get("printed_density") or rho * fill))
     return mats
 
 

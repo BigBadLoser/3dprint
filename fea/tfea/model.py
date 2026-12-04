@@ -60,6 +60,7 @@ class Model:
     warnings: list[str]
     total_mass: float                                # tonne
     dropped: set[int] = field(default_factory=set)   # bodies left out (not connected)
+    gantry: object | None = None                     # gantry.Gantry the rail block rides on
 
 
 def _solids(shape):
