@@ -5,3 +5,6 @@ runs/
 # toolhead FEA
 *.egg-info/
 .pytest_cache/
+
+# web UI sources (fea/ui); the built bundle in fea/tfea/web is committed
+fea/ui/node_modules/

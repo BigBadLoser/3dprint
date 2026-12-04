@@ -31,7 +31,7 @@
     <div class="bg-muted relative h-1 overflow-hidden rounded-full" role="progressbar" aria-label="Working">
       <div class="progress-bar bg-primary absolute inset-y-0 w-1/3 rounded-full"></div>
     </div>
-    <pre bind:this={log} class="bg-muted max-h-36 overflow-auto rounded-md p-2 text-[11px] whitespace-pre-wrap">{(st?.log || []).join('\n')}</pre>
+    {#if st?.log?.length}<pre bind:this={log} class="bg-muted max-h-36 overflow-auto rounded-md p-2 text-[11px] whitespace-pre-wrap">{(st?.log || []).join('\n')}</pre>{/if}
   {/if}
 </section>
 

@@ -53,7 +53,7 @@
         <aside class="bg-card flex min-h-0 flex-col gap-4 overflow-y-auto border-l p-3 max-[1100px]:col-span-full max-[1100px]:border-t max-[1100px]:border-l-0">
           <RunBox />
           <Detected />
-          <Params />
+          {#if app.setup}<Params />{/if}
           <Results />
         </aside>
       </main>

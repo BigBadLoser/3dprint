@@ -61,7 +61,8 @@ class AppState {
     if (!id) return;
     const { summary, setup } = await api<{ summary: Summary | null; setup: Setup | null }>(`projects/${id}/summary`);
     if (id !== this.id) return;
-    const results = await api<Results>(`projects/${id}/results`).catch(() => null);
+    const has = this.projects.find((p) => p.id === id)?.has_results ?? true;
+    const results = has ? await api<Results>(`projects/${id}/results`).catch(() => null) : null;
     if (id !== this.id) return;
     this.summary = summary; this.setup = setup; this.results = results;
     if (results && this.mode >= results.modes.length) this.mode = 0;
@@ -84,7 +85,9 @@ class AppState {
     if (i >= 0) this.projects[i] = p;
     const st = p.status, was = this.lastState;
     this.lastState = st.state;
-    if (was === 'running' && st.state !== 'running') {
+    // a job finished since the last look (or before the first one, for a fresh upload)
+    const finished = was === 'running' || (was === null && !this.summary && st.state === 'done');
+    if (finished && st.state !== 'running') {
       await this.load(st.job === 'ingest').catch((e) => toast.error(e.message));
       if (st.state === 'done' && st.job === 'run') this.tab = 'results';
     }

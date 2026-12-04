@@ -89,12 +89,16 @@
   }
 
   const labels = $derived.by(() => {
-    const placed: { x: number; y: number; text: string }[] = [];
+    // centred over the peak; when that collides, beside it; otherwise left to the tooltip
+    const placed: { x: number; y: number; text: string; anchor: 'middle' | 'start' | 'end'; x0: number; x1: number }[] = [];
+    const clash = (x0: number, x1: number, y: number) => placed.some((p) => x0 < p.x1 + 2 && x1 > p.x0 - 2 && Math.abs(p.y - y) < 11);
     for (const s of series) {
       for (const [py, px] of peaks(s.y)) {
-        const x = X(px), y = Y(py) - 5;
-        if (placed.some((p) => Math.abs(p.x - x) < 26 && Math.abs(p.y - y) < 12)) continue;
-        placed.push({ x, y, text: fmt(px, 0) });
+        const text = fmt(px, 0), w = text.length * 6, x = X(px), y = Y(py) - 5;
+        const options: [number, 'middle' | 'start' | 'end', number, number][] = [
+          [x, 'middle', x - w / 2, x + w / 2], [x + 4, 'start', x + 4, x + 4 + w], [x - 4, 'end', x - 4 - w, x - 4]];
+        const ok = options.find(([, , x0, x1]) => !clash(x0, x1, y));
+        if (ok) placed.push({ x: ok[0], y, text, anchor: ok[1], x0: ok[2], x1: ok[3] });
       }
     }
     return placed;
@@ -180,7 +184,7 @@
       {/each}
       <g class="fill-muted-foreground text-[10px] tabular-nums">
         {#each labels as l, i (i)}
-          <text x={l.x} y={l.y} text-anchor="middle" paint-order="stroke" class="stroke-card" stroke-width="3">{l.text}</text>
+          <text x={l.x} y={l.y} text-anchor={l.anchor} paint-order="stroke" class="stroke-card" stroke-width="3">{l.text}</text>
         {/each}
       </g>
       {#if hover != null}
