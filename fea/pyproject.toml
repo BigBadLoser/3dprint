@@ -1,0 +1,24 @@
+[project]
+name = "tfea"
+version = "0.1.0"
+description = "Automated modal analysis of 3D printer toolhead assemblies"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "cadquery-ocp>=7.7,<7.9",
+    "gmsh>=4.11",
+    "numpy",
+    "scipy",
+]
+
+[project.scripts]
+tfea = "tfea.server:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["tfea"]
+
+[tool.setuptools.package-data]
+tfea = ["web/*", "web/vendor/*"]

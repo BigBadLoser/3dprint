@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Toolhead FEA</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports": {"three": "./vendor/three.module.min.js"}}</script>
+</head>
+<body>
+<header>
+  <h1>Toolhead FEA</h1>
+  <label class="field">Design
+    <select id="project"></select>
+  </label>
+  <button id="upload-btn" class="primary">Upload STEP…</button>
+  <input id="file" type="file" accept=".step,.stp,.STEP,.STP" hidden>
+  <label class="field">Compare with
+    <select id="compare"></select>
+  </label>
+  <span class="spacer"></span>
+  <button id="delete-btn" class="quiet" title="Delete this design">Delete</button>
+</header>
+
+<main id="empty" hidden>
+  <div class="empty-card">
+    <h2>Upload a toolhead assembly</h2>
+    <p>Export the whole toolhead as one STEP file, including the rail block it rides on, the hotend,
+       the motor and the screws. Parts, screws, the rail and the nozzle are detected from it.</p>
+    <button class="primary" onclick="document.getElementById('file').click()">Choose STEP file…</button>
+  </div>
+</main>
+
+<main id="work" hidden>
+  <aside id="left">
+    <div class="panel-head">
+      <h2>Parts</h2>
+      <input id="filter" type="search" placeholder="Filter">
+    </div>
+    <div id="parts"></div>
+  </aside>
+
+  <section id="center">
+    <div class="tabs" role="tablist">
+      <button id="tab-setup" role="tab" aria-selected="true">Setup</button>
+      <button id="tab-results" role="tab" aria-selected="false">Results</button>
+      <span class="spacer"></span>
+      <label id="scale-wrap" class="field" hidden>Exaggeration
+        <input id="scale" type="range" min="0.2" max="3" step="0.1" value="1">
+      </label>
+      <button id="play" class="quiet" hidden>Pause</button>
+    </div>
+    <div id="viewport"><div id="legend"></div><div id="hint"></div></div>
+  </section>
+
+  <aside id="right">
+    <section id="run-box">
+      <div id="status-line"></div>
+      <button id="run-btn" class="primary">Run analysis</button>
+      <pre id="log" hidden></pre>
+    </section>
+    <section id="detected"></section>
+    <details id="params-box">
+      <summary>Model assumptions</summary>
+      <div id="params"></div>
+      <button id="apply-params">Apply</button>
+    </details>
+    <section id="results" hidden>
+      <h2>Response at the nozzle</h2>
+      <div id="charts"></div>
+      <h2>Modes</h2>
+      <div id="modes"></div>
+    </section>
+  </aside>
+</main>
+<div id="toast" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
