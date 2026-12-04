@@ -66,7 +66,8 @@ def test_belt_and_gantry_modes_of_a_stiff_lump(tmp_path):
     ]
     setup = auto_setup(parts)
     setup["params"].update(k_rail_radial=1e7, k_rail_lateral=1e7, k_belt=50.0, k_belt_y=80.0,
-                           gantry_extra_mass_g=500.0, mesh_size=3.0, n_modes=6, damping=0.03)
+                           gantry_extra_mass_g=500.0, mesh_size=3.0, n_modes=6, damping=0.03,
+                           sensor_point=[-20.0, 6.0, 3.0])
     res = analyze(parts, setup, str(tmp_path / "run"))
     g = res["gantry"]
     assert "2020" in g["source"] and g["travel"] == [0.0, 1.0, 0.0]
@@ -82,6 +83,10 @@ def test_belt_and_gantry_modes_of_a_stiff_lump(tmp_path):
     # a single clean resonance peaks at 1 / (2 * damping)
     assert max(res["frf"]["x"]) == pytest.approx(1 / 0.06, rel=0.08)
     assert all(abs(m["energy_check"] - 1) < 0.02 for m in res["modes"])
+    # the lump moves as one piece, so an accelerometer anywhere on it sees the same X peak
+    assert res["sensor"]["source"] == "set by you"
+    assert max(res["frf_sensor"]["x"]) == pytest.approx(max(res["frf"]["x"]), rel=0.02)
+    assert res["shaper_sensor"]["x"]["best"] == res["shaper"]["x"]["best"]
 
 
 def test_voxel_fallback_volume():

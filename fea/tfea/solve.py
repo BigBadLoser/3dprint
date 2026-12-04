@@ -27,6 +27,7 @@ class Layout:
     support_far: list[int]      # per support: node at the other end of the spring
     gantry: dict | None         # {"ref", "rot", "springs": [(node id, dof 0..2, k, label)]}
     nozzle: int
+    sensor: int | None          # node standing in for the accelerometer
     out_nodes: np.ndarray       # zero-based mesh nodes written to the .frd
 
 
@@ -82,6 +83,7 @@ def write_deck(model: Model, path: str, n_modes: int, materials: dict = MATERIAL
     else:
         nozzle = model.nozzle_node + 1
 
+    sensor = model.sensor_node + 1 if model.sensor_node is not None else None
     allnodes = np.vstack([nodes] + [e[None, :] for e in extra]) if extra else nodes
     lines.append("*NODE, NSET=NALL")
     lines += [f"{i + 1},{x:.6f},{y:.6f},{z:.6f}" for i, (x, y, z) in enumerate(allnodes)]
@@ -138,7 +140,7 @@ def write_deck(model: Model, path: str, n_modes: int, materials: dict = MATERIAL
     out = np.unique(np.concatenate([b.surf_tris.ravel() for _, b in live_bodies]))
     nset("NOUT", (out + 1).tolist())
     nset("NPROBE", ref + rot + support_nodes + far_nodes + [nozzle]
-         + ([gantry["ref"], gantry["rot"]] if gantry else []))
+         + ([gantry["ref"], gantry["rot"]] if gantry else []) + ([sensor] if sensor else []))
 
     lines += ["*STEP", "*FREQUENCY", f"{n_modes}",
               "*NODE FILE, NSET=NOUT", "U", "*NODE PRINT, NSET=NPROBE", "U"]
@@ -147,7 +149,7 @@ def write_deck(model: Model, path: str, n_modes: int, materials: dict = MATERIAL
     lines.append("*END STEP")
     with open(path, "w") as f:
         f.write("\n".join(lines) + "\n")
-    return Layout(n_mesh, ref, rot, support_nodes, far_nodes, gantry, nozzle, out)
+    return Layout(n_mesh, ref, rot, support_nodes, far_nodes, gantry, nozzle, sensor, out)
 
 
 def run_ccx(workdir: str, job: str = "model", threads: int | None = None, progress=lambda m: None):

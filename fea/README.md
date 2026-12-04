@@ -35,6 +35,7 @@ classification and the shaper suggestion.
 | Nozzle | Lowest point of the hotend. |
 | Alternates | Design files often carry several options on top of each other (four hotend mounts, a probe carriage over the standard one). When two printed parts occupy the same space, the sub-assemblies they belong to are alternates: one is analysed, the other ignored with its screws and hardware. The one holding the rail block wins, otherwise the bigger one. "Alternates in this file" lists each choice with **Swap** and **Keep both**. |
 | X beam | The long bar the rail is bolted to. Its cross-section is cut from the CAD, with the rail, and turned into bending and torsion stiffness. If the file has no beam, a 2020 extrusion with an MGN12 rail is assumed. |
+| Accelerometer | The toolhead board (`Toolboard`, `EBB36`, `SHT36`, `Nitehawk`...), or an accelerometer chip on it if the CAD has one. Can be set by hand. |
 | What is not on the toolhead | Screws and hardware that touch nothing on the toolhead (rail screws, a probe dock) are treated as frame. |
 
 ## How the model is built
@@ -58,6 +59,15 @@ Each run gives the natural frequencies, an animation of every mode, where the
 strain energy of each mode sits (which part, joint, belt or the beam is doing the
 flexing), and the nozzle's response to a commanded move in X and in Y. That
 response is the model's version of an input shaper graph.
+
+The response is given at two places: the nozzle, which is what matters for the
+print, and the accelerometer, which is what a resonance test measures. Most
+toolheads are measured with the accelerometer on the toolhead board, and the two
+can differ: on Xol the board's mount flaps at 70 and 117 Hz, which puts peaks of
+8 and 5 times the commanded motion in the accelerometer's response that the
+nozzle hardly sees. Compare a measured graph with the accelerometer response;
+judge a design by the nozzle response. At the accelerometer all three axes are
+summed, as Klipper does.
 
 Under each response is the **input shaper Klipper would suggest** for it: type,
 frequency and the highest acceleration that keeps smoothing in bounds. It uses

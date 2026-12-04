@@ -61,6 +61,7 @@ class Model:
     total_mass: float                                # tonne
     dropped: set[int] = field(default_factory=set)   # bodies left out (not connected)
     gantry: object | None = None                     # gantry.Gantry the rail block rides on
+    sensor_node: int | None = None                   # mesh node standing in for the accelerometer
 
 
 def _solids(shape):

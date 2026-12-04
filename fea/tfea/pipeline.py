@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 
 import numpy as np
@@ -45,6 +46,8 @@ DEFAULT_PARAMS = {
     "beam_span": None,         # mm between the beam's supports; default: the beam's length
     "beam_position": 0.5,      # where along the span the toolhead sits (0.5 = middle, the softest)
     "gantry_extra_mass_g": 300.0,   # XY joints, idlers and Y carriages that move with the beam
+    # where the accelerometer used for resonance tests sits; None: on the toolhead board
+    "sensor_point": None,
     # response
     "damping": 0.03,           # modal damping ratio
     "f_max": 300.0,            # Hz
@@ -161,7 +164,40 @@ def detect_features(parts: list[Part], setup: dict) -> dict:
         if not hot:
             warnings.append("no hotend recognised: using the lowest point of the assembly as the nozzle")
     return {"roles": roles, "fasteners": fasteners, "frame": frame,
-            "nozzle": np.array(nozzle, dtype=float), "warnings": warnings}
+            "nozzle": np.array(nozzle, dtype=float), "warnings": warnings,
+            "sensor": find_sensor(parts, roles, setup["params"].get("sensor_point"))}
+
+
+_BOARD = re.compile(r"toolboard|tool ?head ?board|\bebb ?\d|\bsht-?\d|nitehawk|\bnh-|fly-?sht|\bpcb\b|\bboard\b")
+_TOOLBOARD = re.compile(r"toolboard|tool ?head ?board|\bebb ?\d|\bsht-?\d|nitehawk|\bnh-|fly-?sht")
+_CHIP = re.compile(r"adxl|lis2dw|lis3dh|accelerometer")
+
+
+def find_sensor(parts: list[Part], roles: dict[int, Role], override=None) -> dict | None:
+    """Where the accelerometer used for resonance tests sits.
+
+    Most toolheads are measured with the accelerometer on the toolhead board,
+    not at the nozzle, so that is what a measured graph has to be compared with.
+    """
+    if override is not None:
+        return {"point": [float(v) for v in override], "source": "set by you"}
+    live = [p for p in parts if roles[p.id].role not in ("ground", "ignore")]
+    boards = [p for p in live if roles[p.id].kind == "electronics"
+              and any(_BOARD.search(n.lower()) for n in [p.name, *p.path[1:]])]
+    if not boards:
+        return None
+    # a board named as a toolhead board beats any other PCB (a probe, an LED strip)
+    named = [p for p in boards if any(_TOOLBOARD.search(n.lower()) for n in [p.name, *p.path[1:]])]
+    boards = named or boards
+    # the board itself is the biggest flat piece; its components share its sub-assembly
+    board = max(boards, key=lambda p: p.volume)
+    root = next((d for d in range(1, len(board.path)) if _BOARD.search(board.path[d].lower())), None)
+    label = board.path[root] if root is not None else board.name
+    chips = [p for p in live if _CHIP.search(p.name.lower()) and root is not None
+             and p.path[: root + 1] == board.path[: root + 1]]
+    if chips:
+        return {"point": chips[0].com.tolist(), "source": f"{chips[0].name} on the toolhead board ({label})"}
+    return {"point": ((board.bbox[0] + board.bbox[1]) / 2).tolist(), "source": f"centre of the toolhead board ({label})"}
 
 
 def summarize_setup(parts: list[Part], setup: dict, feats: dict) -> dict:
@@ -196,6 +232,7 @@ def summarize_setup(parts: list[Part], setup: dict, feats: dict) -> dict:
     return {"parts": rows,
             "assumed": {k: assumed[k] for k in ("k_belt", "k_rail_radial", "k_rail_lateral")},
             "com_offset": offset,
+            "sensor": feats["sensor"],
             "fasteners": [f.to_json() for f in feats["fasteners"]],
             "frame": feats["frame"].to_json() if feats["frame"] else None,
             "nozzle": feats["nozzle"].tolist(),
@@ -223,6 +260,16 @@ def analyze(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
         for s in model.supports:
             if s["kind"] != "belt":
                 s["to"] = "gantry"
+    # the accelerometer rides on whatever the board is fixed to: follow the nearest meshed node
+    sensor = feats["sensor"]
+    if sensor is not None:
+        held = np.concatenate([np.arange(b.node0, b.node0 + b.n_nodes)
+                               for bi, b in enumerate(model.bodies) if bi not in model.dropped])
+        d = np.linalg.norm(model.nodes[held] - np.array(sensor["point"]), axis=1)
+        model.sensor_node = int(held[int(np.argmin(d))])
+        if d.min() > 15.0:
+            model.warnings.append(f"the accelerometer position is {d.min():.0f} mm from the nearest modelled part; "
+                                  f"its response is taken there")
     layout = write_deck(model, os.path.join(workdir, "model.inp"), int(params["n_modes"]),
                         materials_for(params))
     t_mesh = time.time() - t0
@@ -299,6 +346,7 @@ def analyze(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
             "index": k + 1,
             "freq_hz": float(freqs[k]),
             "nozzle": noz.tolist(),
+            "sensor": list(pr[layout.sensor]) if layout.sensor else None,
             "nozzle_dir": {"along_rail": float(noz @ axis), "across_rail": float(noz @ radial),
                            "third": float(noz @ lateral)},
             "participation": gamma[k].tolist(),
@@ -315,6 +363,17 @@ def analyze(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
     frf = {}
     for label, d in (("x", axis), ("y", travel)):
         frf[label] = np.abs(transmissibility(f, freqs, phi_noz @ d, gamma @ d, params["damping"])).tolist()
+
+    # At the accelerometer the comparison is with a measured graph, and Klipper
+    # sums the power of all three axes: do the same.
+    frf_sensor = None
+    if layout.sensor:
+        phi_s = np.array([m["sensor"] for m in modes])
+        frf_sensor = {}
+        for label, d in (("x", axis), ("y", travel)):
+            comp = [transmissibility(f, freqs, phi_s[:, j], gamma @ d, params["damping"]) - 1.0 + d[j]
+                    for j in range(3)]
+            frf_sensor[label] = np.sqrt(sum(np.abs(c) ** 2 for c in comp)).tolist()
 
     rigid = []
     for ci, c in enumerate(model.clusters):
@@ -355,6 +414,9 @@ def analyze(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
         "frf": {"freq_hz": f.tolist(), **frf},
         # what Klipper's SHAPER_CALIBRATE would suggest if it measured this response
         "shaper": {label: recommend(f, np.square(frf[label])) for label in frf},
+        "sensor": sensor,
+        "frf_sensor": frf_sensor,
+        "shaper_sensor": {k: recommend(f, np.square(v)) for k, v in frf_sensor.items()} if frf_sensor else None,
         "rigid": rigid,
         "frame": {**feats["frame"].to_json(), "travel": travel.tolist()},
         "gantry": gantry.to_json() if gantry else None,
