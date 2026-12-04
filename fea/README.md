@@ -20,6 +20,11 @@ python -m tfea                                  # http://127.0.0.1:8765
 
 Projects are stored in `~/.tfea` (change with `--data DIR`).
 
+The web UI is Svelte with shadcn-svelte, in `ui/`. Its built bundle is committed
+in `tfea/web/`, so running the tool needs no Node. To change the UI:
+`cd ui && npm install && npm run dev` (proxies `/api` to port 8770; set
+`TFEA_PORT` for another), then `npm run build` to refresh `tfea/web/`.
+
 Tests: `pip install pytest && pytest tests`. They run a clamped printed bar through
 the whole pipeline and compare it with beam theory, and check the part
 classification and the shaper suggestion.
