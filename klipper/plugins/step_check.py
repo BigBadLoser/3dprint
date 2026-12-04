@@ -7,9 +7,9 @@
 #   STEP_CHECK_REPORT    print the change since the mark (X/Y; Z=1 adds Z)
 #
 # A stepper that slips loses whole electrical cycles (4 full steps), so a
-# change near a multiple of 4 full steps is a slip somewhere (during the
-# moves, or against the frame while sensorless homing). Up to one full step
-# is ordinary homing scatter.
+# change of 1.5 cycles or more is a slip somewhere (during the moves, or
+# against the frame while sensorless homing). Up to one full step is ordinary
+# endstop scatter; sensorless homing can land anywhere within about a cycle.
 #
 # Install (Kalico): copy into klippy/plugins/ of the Kalico checkout,
 # add [step_check] to printer.cfg, restart.
@@ -65,8 +65,9 @@ class StepCheck:
             mm = d * s.get_step_dist()
             if abs(d) <= ms:
                 verdict, level = "ok", 0
-            elif abs(round(cycles)) == 1 and abs(d - round(cycles) * cycle) <= ms:
-                verdict, level = "1 cycle (homing scatter)", 1
+            elif abs(cycles) < 1.5:
+                # sensorless homing lands anywhere within about one cycle
+                verdict, level = "%.1f cycles (homing scatter)" % cycles, 1
             else:
                 verdict, level = "SLIP %.1f cycles" % cycles, 2
             worst = max(worst, level)
