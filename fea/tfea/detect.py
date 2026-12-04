@@ -123,16 +123,12 @@ def overlap_fraction(a: Part, b: Part, n: int = 40, seed: int = 0) -> float:
     return frac_in + frac_on if frac_in + frac_on > 0.6 else frac_in
 
 
-def find_duplicates(parts: list[Part], candidates: list[int], threshold: float = 0.2) -> dict[int, int]:
-    """Map part id -> id of an earlier part it interpenetrates (CAD alternates)."""
-    dup: dict[int, int] = {}
+def find_overlaps(parts: list[Part], candidates: list[int], threshold: float = 0.2) -> list[tuple[int, int]]:
+    """Pairs of parts that occupy the same space: alternate versions left in the CAD."""
+    pairs = []
     for i, a_id in enumerate(candidates):
-        if a_id in dup:
-            continue
         a = parts[a_id]
         for b_id in candidates[i + 1:]:
-            if b_id in dup:
-                continue
             b = parts[b_id]
             lo = np.maximum(a.bbox[0], b.bbox[0])
             hi = np.minimum(a.bbox[1], b.bbox[1])
@@ -142,8 +138,8 @@ def find_duplicates(parts: list[Part], candidates: list[int], threshold: float =
             if inter < 0.3 * min(np.prod(a.bbox[1] - a.bbox[0]), np.prod(b.bbox[1] - b.bbox[0])):
                 continue
             if max(overlap_fraction(b, a), overlap_fraction(a, b)) > threshold:
-                dup[b_id] = a_id
-    return dup
+                pairs.append((a_id, b_id))
+    return pairs
 
 
 @dataclass

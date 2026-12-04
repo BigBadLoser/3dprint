@@ -108,3 +108,19 @@ table.modes td.num { text-align: right; font-variant-numeric: tabular-nums; whit
 #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--text-primary);
   color: var(--surface-1); padding: 8px 14px; border-radius: 6px; z-index: 10; }
 @media (max-width: 1100px) { main#work { grid-template-columns: 240px minmax(0, 1fr); } #right { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--border); } }
+
+.alts { margin-top: 10px; }
+.alts > summary { margin-bottom: 4px; }
+.variants { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.variants li { display: flex; gap: 6px; align-items: center; }
+.variants li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.variants button { padding: 2px 8px; font-size: 12px; white-space: nowrap; }
+
+.shaper { margin: -4px 0 14px; font-size: 12px; }
+.shaper table { width: 100%; border-collapse: collapse; }
+.shaper caption { text-align: left; color: var(--text-secondary); padding-bottom: 2px; }
+.shaper th { text-align: left; font-weight: 400; color: var(--text-secondary); max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shaper td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.shaper .measure { margin-top: 4px; }
+.filebtn { display: inline-block; border: 1px solid var(--border); border-radius: 5px; padding: 2px 8px; cursor: pointer; }
+.shaper button { padding: 2px 8px; font-size: 12px; }

@@ -1,6 +1,7 @@
 """STEP assembly ingest: flatten to leaf parts with names, mass properties and tessellation."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -48,10 +49,12 @@ def _label_name(label: TDF_Label) -> str:
     return ""
 
 
+_SUFFIX = re.compile(r"(\s*<\d+>|\s*\(\d+\)|:\d+)+$")
+
+
 def _clean(name: str) -> str:
-    # Fusion/OnShape exports instance names as "thing:1"
-    head, sep, tail = name.rpartition(":")
-    return head if sep and tail.isdigit() else name
+    """Drop CAD instance decorations: "thing:1", "thing <1>", "thing (2) (1)"."""
+    return _SUFFIX.sub("", name).strip() or name
 
 
 def tessellate(shape: TopoDS_Shape, lin_defl: float = 0.1, ang_defl: float = 0.4):

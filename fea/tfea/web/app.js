@@ -14,6 +14,7 @@ const PARAMS = [
   ['k_rail_lateral', 'Rail block stiffness, across rail (N/mm)'],
   ['printed_E', 'Printed part modulus (MPa)'],
   ['printed_density', 'Printed part density (g/cm³)'],
+  ['clamp_cone_deg', 'Screw grip spread (°, 0 = under the head only, 30 = ideal joint)'],
   ['damping', 'Damping ratio'],
   ['mesh_size', 'Mesh size (mm)'],
   ['n_modes', 'Number of modes'],
@@ -329,13 +330,44 @@ function renderDetected() {
   const warn = [...s.warnings, ...(state.results?.warnings || [])];
   el.innerHTML = `<h2>Detected</h2><dl class="kv">
     <dt>Moving mass</dt><dd>${fmt(mass, 0)} g</dd>
+    ${s.com_offset ? `<dt title="Where the moving mass is centred, measured from the middle of the rail block. The further out, the harder the toolhead levers on the rail.">Centre of mass</dt>
+      <dd>${fmt(s.com_offset.distance, 0)} mm from the rail block (${fmt(s.com_offset.out, 0)} out, ${fmt(Math.abs(s.com_offset.up), 0)} ${s.com_offset.up < 0 ? 'below' : 'above'})</dd>` : ''}
     <dt>Structural parts</dt><dd>${s.parts.filter((p) => p.role === 'mesh').length}</dd>
     <dt>Screws</dt><dd>${s.fasteners.length}</dd>
     <dt>Rail</dt><dd>${f ? `travels along ${axisName(f.axis)}, block ${fmt(f.block_length, 0)} mm long` : 'not found'}</dd>
     <dt>Nozzle</dt><dd>${s.nozzle.map((x) => fmt(x)).join(', ')} mm</dd></dl>
+    ${variantsHtml()}
     ${warn.length ? `<details class="warnings"><summary>${warn.length} note${warn.length > 1 ? 's' : ''} about this model</summary>
       <ul class="warnings">${warn.map((w) => `<li>${escapeHtml(w)}</li>`).join('')}</ul></details>` : ''}`;
 }
+
+// Alternates: options that overlap in the CAD file, of which one is analysed.
+function variantsHtml() {
+  const vs = state.setup?.variants || [];
+  if (!vs.length) return '';
+  const can = !!state.setup.auto_roles;
+  return `<details class="alts" ${state.tab === 'setup' ? 'open' : ''}><summary>${vs.length} alternate${vs.length > 1 ? 's' : ''} in this file</summary><ul class="variants">${vs.map((v, i) => `<li>
+    <span>Using <b>${escapeHtml(v.kept)}</b>, not <b>${escapeHtml(v.dropped)}</b></span>
+    ${can ? `<button class="quiet" data-variant="${i}" data-act="swap" title="Analyse ${escapeHtml(v.dropped)} instead">Swap</button>
+    <button class="quiet" data-variant="${i}" data-act="both" title="These are not alternates: analyse both">Keep both</button>` : ''}
+  </li>`).join('')}</ul></details>`;
+}
+$('detected').addEventListener('click', async (ev) => {
+  const b = ev.target.closest('button[data-variant]');
+  if (!b) return;
+  const setup = state.setup, k = Number(b.dataset.variant), v = setup.variants[k];
+  // parts set aside by another choice stay set aside
+  const elsewhere = new Set(setup.variants.filter((_, i) => i !== k).flatMap((x) => x.dropped_ids));
+  for (const id of v.dropped_ids) if (!elsewhere.has(id)) setup.roles[id] = { ...setup.auto_roles[id] };
+  if (b.dataset.act === 'swap') {
+    for (const id of v.kept_ids) {
+      setup.roles[id] = { ...setup.auto_roles[id], role: 'ignore', kind: 'alternate', group: null,
+        reason: `alternate to ${v.dropped}, which is used instead` };
+    }
+    setup.variants[k] = { kept: v.dropped, kept_ids: v.dropped_ids, dropped: v.kept, dropped_ids: v.kept_ids };
+  } else setup.variants.splice(k, 1);
+  await saveSetup();
+});
 
 function renderParams() {
   if (!state.setup) return;
@@ -348,7 +380,7 @@ function renderParams() {
 $('apply-params').addEventListener('click', async () => {
   for (const [k] of PARAMS) {
     const v = parseFloat($(`p-${k}`).value);
-    if (Number.isFinite(v) && v > 0) state.setup.params[k] = k === 'n_modes' ? Math.round(v) : v;
+    if (Number.isFinite(v) && (v > 0 || (k === 'clamp_cone_deg' && v === 0))) state.setup.params[k] = k === 'n_modes' ? Math.round(v) : v;
   }
   await saveSetup();
   toast('Assumptions saved. Run the analysis to see their effect.');
@@ -423,10 +455,55 @@ function renderResults() {
   for (const [key, label] of [['x', `Shaken along the rail (${ax})`], ['y', `Shaken across the rail (${across})`]]) {
     const series = [{ name: name(state.id), color: css('--series-1'), y: res.frf[key] }];
     if (cmp) series.push({ name: name(state.compareId), color: css('--series-2'), y: cmp.frf[key] });
+    const meas = res.measured?.[key];
+    if (meas) {
+      // a measured spectrum has its own units: scale it to the model's peak to compare frequencies
+      const amp = resample(meas.freq_hz, meas.psd.map(Math.sqrt), res.frf.freq_hz);
+      const k = Math.max(...res.frf[key]) / (Math.max(...amp) || 1);
+      series.push({ name: 'measured (scaled)', color: css('--text-secondary'), y: amp.map((v) => v * k) });
+    }
     charts.append(chart(`${label}: nozzle motion ÷ rail motion, same direction`, res.frf.freq_hz, series));
+    const rows = [[name(state.id), res.shaper?.[key]]];
+    if (cmp) rows.push([name(state.compareId), cmp.shaper?.[key]]);
+    if (meas) rows.push(['measured', meas.shaper]);
+    const box = document.createElement('div');
+    box.className = 'shaper';
+    box.innerHTML = `<table><caption>Suggested input shaper (Klipper's method)</caption><tbody>${rows.filter((r) => r[1]).map(([n, rec]) => {
+      const sh = rec.shapers.find((x) => x.name === rec.best);
+      return `<tr><th>${escapeHtml(n)}</th><td>${sh.name.toUpperCase().replace('_', ' ')} at ${fmt(sh.freq, 1)} Hz</td>
+        <td class="num">up to ${Math.round(sh.max_accel).toLocaleString()} mm/s²</td></tr>`;
+    }).join('')}</tbody></table>
+      <div class="measure">${meas
+        ? `<button class="quiet" data-unmeasure="${key}">Remove measured data</button>`
+        : `<label class="quiet filebtn">Overlay a measured resonance CSV<input type="file" accept=".csv" data-measure="${key}" hidden></label>`}</div>`;
+    charts.append(box);
   }
   renderModes();
 }
+
+function resample(x, y, xs) {
+  let j = 0;
+  return xs.map((v) => {
+    if (v <= x[0] || v >= x[x.length - 1]) return 0;
+    while (x[j + 1] < v) j++;
+    return y[j] + (y[j + 1] - y[j]) * (v - x[j]) / (x[j + 1] - x[j]);
+  });
+}
+async function setMeasured(axis, file) {
+  try {
+    await api(`projects/${state.id}/measured?axis=${axis}`, file ? { method: 'POST', body: file } : { method: 'DELETE' });
+    state.results = await api(`projects/${state.id}/results`);
+    renderResults();
+  } catch (e) { toast(e.message); }
+}
+$('charts').addEventListener('change', (ev) => {
+  const axis = ev.target.dataset?.measure;
+  if (axis && ev.target.files[0]) setMeasured(axis, ev.target.files[0]);
+});
+$('charts').addEventListener('click', (ev) => {
+  const axis = ev.target.dataset?.unmeasure;
+  if (axis) setMeasured(axis, null);
+});
 
 function renderModes() {
   const res = state.results;
@@ -465,6 +542,7 @@ function setTab(tab) {
   view.resultGroup.visible = tab === 'results';
   $('legend').hidden = tab !== 'setup';
   $('scale-wrap').hidden = $('play').hidden = tab !== 'results';
+  renderDetected();
   if (tab === 'setup') $('hint').textContent = '';
   else if (!state.results) $('hint').textContent = 'No results yet. Run the analysis first.';
   else if (state.results.modes[state.mode]) $('hint').textContent = `Mode ${state.mode + 1}: ${fmt(state.results.modes[state.mode].freq_hz)} Hz — motion exaggerated`;

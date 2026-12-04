@@ -80,6 +80,32 @@ def _mesh_payload(d: str) -> dict:
             "tri_body": b64(z["tri_body"].astype(np.int32)), "n_modes": int(z["shapes"].shape[0])}
 
 
+def _parse_resonance_csv(data: bytes) -> dict:
+    """A resonance test saved by Klipper (TEST_RESONANCES / SHAPER_CALIBRATE)."""
+    from .shaper import recommend
+    lines = [ln.strip() for ln in data.decode("utf-8", "replace").splitlines() if ln.strip()]
+    lines = [ln for ln in lines if not ln.startswith("#")]
+    if not lines:
+        raise ValueError("the file is empty")
+    head = [h.strip().lower() for h in lines[0].split(",")]
+    if "freq" not in head:
+        raise ValueError("this does not look like a Klipper resonance CSV (no 'freq' column)")
+    col = next((head.index(c) for c in ("psd_xyz", "psd_x", "psd_y", "psd_z") if c in head), None)
+    if col is None:
+        raise ValueError("this does not look like a Klipper resonance CSV (no 'psd_' columns)")
+    fi, rows = head.index("freq"), []
+    for ln in lines[1:]:
+        cells = ln.split(",")
+        try:
+            rows.append((float(cells[fi]), float(cells[col])))
+        except (ValueError, IndexError):
+            continue
+    if len(rows) < 10:
+        raise ValueError("no usable rows in that CSV")
+    freq, psd = np.array(rows).T
+    return {"freq_hz": freq.round(2).tolist(), "psd": psd.tolist(), "shaper": recommend(freq, psd)}
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -163,7 +189,27 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(_project(pid))
                 if rest == ["results"]:
                     res = _read(os.path.join(d, "run", "results.json"))
-                    return self._json(res) if res else self._json({"error": "no results yet"}, 404)
+                    if not res:
+                        return self._json({"error": "no results yet"}, 404)
+                    if "shaper" not in res:   # results from before shaper suggestions existed
+                        from .shaper import recommend
+                        f = res["frf"]["freq_hz"]
+                        res["shaper"] = {k: recommend(f, np.square(res["frf"][k])) for k in ("x", "y")}
+                        with open(os.path.join(d, "run", "results.json"), "w") as fh:
+                            json.dump(res, fh)
+                    res["measured"] = _read(os.path.join(d, "measured.json"), {})
+                    return self._json(res)
+                if rest == ["measured"] and method in ("POST", "DELETE"):
+                    axis = parse_qs(url.query).get("axis", [""])[0]
+                    if axis not in ("x", "y"):
+                        return self._json({"error": "axis must be x or y"}, 400)
+                    measured = _read(os.path.join(d, "measured.json"), {})
+                    measured.pop(axis, None)
+                    if method == "POST":
+                        measured[axis] = _parse_resonance_csv(self._body())
+                    with open(os.path.join(d, "measured.json"), "w") as f:
+                        json.dump(measured, f)
+                    return self._json(measured)
                 if rest == ["mesh"]:
                     return self._json(_mesh_payload(d))
                 if len(rest) == 2 and rest[0] == "mode":

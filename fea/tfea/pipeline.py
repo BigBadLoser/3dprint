@@ -9,8 +9,9 @@ import numpy as np
 
 from .cad import Part, load_step
 from .classify import Role, classify, materials_for, part_mass_g
-from .detect import Fastener, fastener_axis, find_duplicates, find_nozzle, rail_frame
+from .detect import Fastener, fastener_axis, find_overlaps, find_nozzle, rail_frame
 from .frf import transmissibility
+from .shaper import recommend
 from .model import G_TO_T, build_model
 from .solve import parse_dat, parse_frd_modes, run_ccx, write_deck
 
@@ -20,6 +21,10 @@ DEFAULT_PARAMS = {
     "up": [0.0, 0.0, 1.0],     # direction away from the bed
     # joints
     "clamp_margin": 0.6,       # mm beyond the screw head radius that a screw clamps
+    # How far a screw's preload holds the mating faces together around it, as the
+    # half-angle of a pressure cone. 0: only under the head (soft, the default,
+    # closer to printed parts on heat-set inserts). 30: ideal machined joint.
+    "clamp_cone_deg": 0.0,
     "contact_tol": 0.5,        # mm: how close a rigid part must be to count as seated
     "bond_tol": 1.0,           # mm: fallback bonding of parts no screw holds
     "mass_tol": 1.0,           # mm: non-structural mass sticks to nodes this close
@@ -35,15 +40,73 @@ DEFAULT_PARAMS = {
 }
 
 
+DETACHED_GAP = 2.0   # mm
+
+
+def resolve_variants(parts: list[Part], roles: dict[int, Role], pairs: list[tuple[int, int]]) -> list[dict]:
+    """Pick one of each set of overlapping alternates and ignore the others.
+
+    Design files often carry several options at once (two hotend mounts, a
+    probe carriage laid over the standard one). When two structural parts
+    occupy the same space, the alternates are the two sub-assemblies they sit
+    in, taken at the level where their paths part ways. The smaller one is
+    ignored as a whole, with its screws and hardware. Marks `roles` in place.
+    """
+    keys = {p.id: p.path + [f"#{p.id}"] for p in parts}
+
+    def split(a: int, b: int) -> int:
+        ka, kb = keys[a], keys[b]
+        return next(d for d in range(min(len(ka), len(kb))) if ka[d] != kb[d])
+
+    def unit(pid: int, d: int) -> tuple[str, list[int]]:
+        prefix = keys[pid][: d + 1]
+        label = parts[pid].name if prefix[-1].startswith("#") else prefix[-1]
+        return label, [q.id for q in parts if keys[q.id][: d + 1] == prefix]
+
+    dropped: set[int] = set()
+    variants = []
+    # outermost alternates first: dropping a whole option settles the pairs inside it
+    for a, b in sorted(pairs, key=lambda ab: (split(*ab), ab)):
+        if a in dropped or b in dropped:
+            continue
+        d = split(a, b)
+        (name_a, ids_a), (name_b, ids_b) = unit(a, d), unit(b, d)
+        live_a = [i for i in ids_a if i not in dropped]
+        live_b = [i for i in ids_b if i not in dropped]
+        # the option that carries the rail block is the one in use; otherwise the bigger one
+        rank_a = (any(roles[i].role == "carriage" for i in live_a), len(live_a))
+        rank_b = (any(roles[i].role == "carriage" for i in live_b), len(live_b))
+        if rank_b > rank_a:
+            name_a, live_a, name_b, live_b = name_b, live_b, name_a, live_a
+        for i in live_b:
+            roles[i] = Role("ignore", kind="alternate", reason=f"alternate to {name_a}, which is used instead")
+        dropped.update(live_b)
+        variants.append({"kept": name_a, "kept_ids": live_a, "dropped": name_b, "dropped_ids": live_b})
+    return variants
+
+
 def auto_setup(parts: list[Part], progress=lambda m: None) -> dict:
     """Everything the tool decides on its own. The result is editable JSON."""
-    roles = {p.id: classify(p) for p in parts}
-    progress("checking for duplicated parts")
+    auto = {p.id: classify(p) for p in parts}
+    roles = dict(auto)
+    progress("checking for alternate versions of parts")
     meshed = [p.id for p in parts if roles[p.id].role == "mesh"]
-    for dup, orig in find_duplicates(parts, meshed).items():
-        roles[dup] = Role("ignore", kind="duplicate",
-                          reason=f"occupies the same space as {parts[orig].name}")
+    variants = resolve_variants(parts, roles, find_overlaps(parts, meshed))
+    # Hardware that touches nothing on the toolhead (rail screws, a probe dock)
+    # stays behind when the toolhead moves.
+    body = [p for p in parts if roles[p.id].role in ("mesh", "rigid", "carriage")]
+    if body:
+        lo = np.array([p.bbox[0] for p in body]) - DETACHED_GAP
+        hi = np.array([p.bbox[1] for p in body]) + DETACHED_GAP
+        for p in parts:
+            if roles[p.id].role in ("fastener", "mass") and not np.any(
+                    np.all((p.bbox[1] >= lo) & (p.bbox[0] <= hi), axis=1)):
+                roles[p.id] = auto[p.id] = Role("ground", kind="frame",
+                                                reason="not touching the toolhead: assumed part of the frame")
     return {"roles": {str(pid): r.to_json() for pid, r in roles.items()},
+            # the unedited classification, so a choice can be undone in the UI
+            "auto_roles": {str(pid): r.to_json() for pid, r in auto.items()},
+            "variants": variants,
             "params": dict(DEFAULT_PARAMS)}
 
 
@@ -95,7 +158,19 @@ def summarize_setup(parts: list[Part], setup: dict, feats: dict) -> dict:
                      "mass_g": round(part_mass_g(p, r, gv.get(r.group), materials), 2),
                      "volume_cm3": round(p.volume / 1000, 3),
                      "bbox": p.bbox.round(2).tolist()})
+    # where the moving mass sits relative to the rail block: the lever the rail has to hold
+    offset = None
+    live = [(row["mass_g"], p.com) for row, p in zip(rows, parts) if row["mass_g"] > 0]
+    if feats["frame"] is not None and live:
+        fr = feats["frame"]
+        m = np.array([w for w, _ in live])
+        d = (m @ np.array([c for _, c in live])) / m.sum() - fr.origin
+        up = np.array(setup["params"].get("up", DEFAULT_PARAMS["up"]), dtype=float)
+        out = d - (d @ fr.axis) * fr.axis - (d @ up) * up
+        offset = {"along_rail": float(d @ fr.axis), "out": float(np.linalg.norm(out)), "up": float(d @ up),
+                  "distance": float(np.linalg.norm(d - (d @ fr.axis) * fr.axis))}
     return {"parts": rows,
+            "com_offset": offset,
             "fasteners": [f.to_json() for f in feats["fasteners"]],
             "frame": feats["frame"].to_json() if feats["frame"] else None,
             "nozzle": feats["nozzle"].tolist(),
@@ -138,12 +213,18 @@ def analyze(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
 
     axis, radial, lateral = feats["frame"].axis, feats["frame"].radial, feats["frame"].lateral
     omega2 = (2 * np.pi * freqs) ** 2
+    # instances of the same part share a name: number them so each keeps its own entry
+    label, seen = {}, {}
+    for bi in live:
+        name = model.bodies[bi].name
+        seen[name] = seen.get(name, 0) + 1
+        label[bi] = name if seen[name] == 1 else f"{name} ({seen[name]})"
     modes, bad_energy = [], []
     for k in range(n):
         pr = probes[k]
         noz = np.array(pr[layout.nozzle])
         # strain energy split: solids from CalculiX, springs from their stretch
-        e_body = {model.bodies[bi].name: energy[k].get(f"B{bi}", 0.0) for bi in live} if k < len(energy) else {}
+        e_body = {label[bi]: energy[k].get(f"B{bi}", 0.0) for bi in live} if k < len(energy) else {}
         e_spring = {"rail bearing": 0.0, "belt": 0.0}
         for s, nid in zip(model.supports, layout.support):
             stretch = float(np.array(pr[nid]) @ s["dir"])
@@ -171,7 +252,7 @@ def analyze(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
         })
     if bad_energy:
         extra_warnings.append("the breakdown of where each mode flexes is unavailable for mode(s) "
-                              + ", ".join(map(str, bad_energy)) + " (poor mesh quality somewhere)")
+                              + ", ".join(map(str, bad_energy)) + " (the numbers did not add up)")
 
     f = np.linspace(1.0, params["f_max"], 600)
     phi_noz = np.array([m["nozzle"] for m in modes])
@@ -217,6 +298,8 @@ def analyze(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
                    for c in model.clusters],
         "modes": modes,
         "frf": {"freq_hz": f.tolist(), **frf},
+        # what Klipper's SHAPER_CALIBRATE would suggest if it measured this response
+        "shaper": {label: recommend(f, np.square(frf[label])) for label in frf},
         "rigid": rigid,
         "frame": feats["frame"].to_json(),
         "nozzle": model.nozzle.tolist(),

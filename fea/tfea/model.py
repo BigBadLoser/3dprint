@@ -249,6 +249,7 @@ def build_model(parts: list[Part], roles: dict[int, Role], fasteners: list[Faste
         return True
 
     progress("finding what each screw clamps")
+    face_tol = 0.4 * params["mesh_size"]   # nodes on two touching faces are this close
     clamp_nodes: list[np.ndarray] = []
     for fi, f in enumerate(fasteners):
         radius = f.head_radius + params["clamp_margin"]
@@ -259,7 +260,20 @@ def build_model(parts: list[Part], roles: dict[int, Role], fasteners: list[Faste
             t = v @ f.axis
             rad = np.linalg.norm(v - np.outer(t, f.axis), axis=1)
             # start just under the top of the head so a part resting on the head is not caught
-            cand = cand[(t > 0.3) & (t < f.length + 0.3) & (rad <= radius)]
+            inside = (t > 0.3) & (t < f.length + 0.3)
+            core = inside & (rad <= radius)
+            # Preload also presses the clamped parts' mating faces together over a
+            # zone that widens away from the head and the thread (the pressure cone
+            # of bolted-joint design). Tie the faces there, not the material between.
+            cone = radius + np.tan(np.radians(params["clamp_cone_deg"])) * np.clip(
+                np.minimum(t - f.diameter, f.length - t), 0.0, None)   # head is about one diameter tall
+            stack = np.unique(body_of[cand[core]])
+            ring = np.nonzero(inside & ~core & (rad <= cone) & np.isin(body_of[cand], stack))[0]
+            facing = np.zeros(len(cand), dtype=bool)
+            for j, near in zip(ring, tree.query_ball_point(nodes[cand[ring]], face_tol)):
+                other = body_of[near]
+                facing[j] = bool(np.any((other != body_of[cand[j]]) & np.isin(other, stack)))
+            cand = cand[core | facing]
         clamp_nodes.append(cand)
         fp = by_id[f.part_id]
         touching = []

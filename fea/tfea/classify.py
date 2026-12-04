@@ -49,70 +49,111 @@ class Role:
 
 @dataclass
 class Rule:
-    pattern: str                   # regex searched in the lowercase full path
+    pattern: str                   # regex, tried on the part name and on each assembly name above it
     role: str
     kind: str
     density: float | None = None
     material: str | None = None
-    group: bool = False            # group by the ancestor assembly that matched
+    group: bool = False            # parts under the same matching assembly form one body
     group_mass_g: float | None = None
-    leaf_only: bool = False        # match against the part's own name only
+    scope: str = "path"            # "leaf": part name only; "near": part or its parent; "path": any level
+    exclude: str | None = None     # a name containing this is not a match (e.g. a hotend *mount*)
     max_volume: float | None = None  # mm^3; bigger parts are not this kind of thing
+    shape: str | None = None       # geometric sanity check: "block" or "long"
     _re: re.Pattern = field(init=False, repr=False)
+    _ex: re.Pattern | None = field(init=False, repr=False)
 
     def __post_init__(self):
         self._re = re.compile(self.pattern)
+        self._ex = re.compile(self.exclude) if self.exclude else None
 
+    def hit(self, name: str) -> bool:
+        name = name.lower()
+        return bool(self._re.search(name)) and not (self._ex and self._ex.search(name))
+
+
+_NOT_THE_THING = r"mount|duct|adapter|bracket|cover|shroud|cowl|plate|housing|spacer|holder|toolhead|guide"
 
 # First match wins. Patterns see names lower-cased.
 RULES: list[Rule] = [
     Rule(r"\bmgn\s*\d+\s*[hc]\b|linear[ _-]?(block|carriage)|rail[ _-]?block", "carriage", "rail block",
-         density=6.0, group=True),
-    Rule(r"\bmgn\s*\d+|linear[ _-]?rail|\brail\b", "ground", "linear rail"),
-    Rule(r"hfs\w*\d|[23]0[24]0|extrusion|\bprofile\b", "ground", "frame extrusion"),
-    Rule(r"thumb ?screw|set ?screw|grub|din ?91[3-6]|iso ?402[6-9]", "mass", "hardware", density=7.85, leaf_only=True),
-    Rule(r"\bm\d+(\.\d+)?\s*x\s*\d+|shcs|bhcs|fhcs|\bscrew\b|\bbolt\b|din ?912|iso ?4762|iso ?7380|iso ?10642",
-         "fastener", "screw", density=7.85, leaf_only=True),
-    Rule(r"insert|heat ?set", "mass", "heat-set insert", density=8.5, leaf_only=True, max_volume=500),
-    Rule(r"\bnut\b|washer|magnet|bearing|\bpin\b|stift|spring|\bdin\b|\biso\b|shaft|gear|collet|grab ring|plunger",
-         "mass", "hardware", density=7.85, leaf_only=True, max_volume=4000),
-    Rule(r"ptfe|bowden|\btube\b|diffuser|\bclip\b", "mass", "plastic", density=1.2, leaf_only=True, max_volume=4000),
-    Rule(r"nema ?\d+|stepper|\bmotor\b(?!.*plate)", "rigid", "motor", density=6.6, group=True, leaf_only=True),
-    Rule(r"hot ?end|heat ?sink|heater ?block|nozzle|\brevo\b|rapido|dragon|mosquito|\bv6\b|bambu ?hotend|\btz\b",
-         "rigid", "hotend", density=3.6, group=True),
-    Rule(r"5015|blower", "mass", "fan", group=True, group_mass_g=27.0),
-    Rule(r"4010|3010|2510|4020|axial fan|\bfan\b", "mass", "fan", group=True, group_mass_g=12.0),
-    Rule(r"pcb|kicad|toolboard|tool ?board|jst|adxl|asxl|sensor|\bled\b|leds|connector|pinsocket|pinheader",
-         "mass", "electronics", density=2.0),
+         density=6.0, group=True, scope="near", shape="block", exclude=r"hardware|\band\b|assembly"),
+    Rule(r"\bmgn\s*\d+|linear[ _-]?rail|\brail\b", "ground", "linear rail", scope="near", shape="long"),
+    Rule(r"hfs\w*\d|[23]0[24]0|extrusion|\bprofile\b|\bbelt\b", "ground", "frame", scope="near", shape="long"),
+    Rule(r"thumb ?screw|set ?screw|grub|din ?91[3-6]|iso ?402[6-9]|\bpin\b|dowel", "mass", "hardware",
+         density=7.85, scope="leaf", max_volume=4000),
+    Rule(r"\bm\d+(\.\d+)?\s*x\s*\d+|shcs|bhcs|fhcs|\bscrews?\b|\bbolts?\b|din ?912|iso ?4762|iso ?7380|iso ?10642",
+         "fastener", "screw", density=7.85, scope="leaf", max_volume=6000),
+    Rule(r"insert|heat ?set", "mass", "heat-set insert", density=8.5, scope="leaf", max_volume=500),
+    Rule(r"\bnut\b|hexnut|washer|magnet|bearing|stift|spring|\bdin\b|\biso\b|shaft|gear|collet|grab ring|plunger",
+         "mass", "hardware", density=7.85, scope="leaf", max_volume=4000),
+    Rule(r"ptfe|bowden|\btube\b|diffuser|\bclip\b|cable|wire", "mass", "plastic", density=1.2, scope="leaf",
+         max_volume=4000),
+    Rule(r"nema ?\d+|stepper|\bmotor\b", "rigid", "motor", density=6.6, group=True, scope="leaf",
+         exclude=_NOT_THE_THING),
+    Rule(r"hot ?end|heat ?sink|heater ?block|hot ?block|heat ?break|nozzle|\brevo\b|rapido|dragon|mosquito|volcano"
+         r"|\bv6\b|chube|goliath|bambu ?hotend|\btz\b", "rigid", "hotend", density=3.6, group=True,
+         exclude=_NOT_THE_THING + r"|\bfan\b|pap\b|assembly\s*-"),
+    Rule(r"5015", "mass", "fan", group=True, group_mass_g=27.0, scope="near"),
+    Rule(r"4010|3010|2510|4020|axial fan|blower|\bfan\b", "mass", "fan", group=True, group_mass_g=12.0,
+         scope="near", exclude=r"mount|duct|shroud"),
+    Rule(r"pcb|kicad|toolboard|tool ?board|jst|adxl|asxl|sensor|\bleds?\b|connector|pinsocket|pinheader"
+         r"|ebb\d|sht-?\d|\bsmd\b|capacitor|resistor",
+         "mass", "electronics", density=2.0, exclude=r"mount|bracket|cover|faceplate|carriage"),
 ]
 
+FAN_MAX_DENSITY = 2.3       # g/cm^3 of CAD volume
 MESH_MIN_VOLUME = 1000.0   # mm^3; smaller unknown parts are carried as mass only
 GROUND_LENGTH = 200.0      # mm; anything longer than this is assumed to be frame
 
 
-def _group_key(part: Part, rule: Rule) -> str:
-    """Name of the outermost ancestor assembly matching the rule, else the part itself."""
-    for depth, name in enumerate(part.path):
-        if rule._re.search(name.lower()):
-            return "/".join(part.path[: depth + 1])
-    return f"{part.full_name}#{part.id}"
+def _shape_ok(part: Part, shape: str | None) -> bool:
+    if shape is None:
+        return True
+    a, b, c = sorted(part.bbox[1] - part.bbox[0])
+    if shape == "block":      # fits inside the envelope of a miniature guide block (up to MGN15H)
+        return a <= 17 and b <= 36 and c <= 75
+    if shape == "long":       # a rail, an extrusion, a belt
+        return c >= 100 and c >= 4 * b
+    return True
+
+
+def _match(part: Part, rule: Rule) -> str | None:
+    """Group key if the rule applies to the part, else None."""
+    if rule.max_volume is not None and part.volume > rule.max_volume:
+        return None
+    if not _shape_ok(part, rule.shape):
+        return None
+    own = f"{part.full_name}#{part.id}"
+    if rule.hit(part.name):
+        return own
+    if rule.scope == "leaf":
+        return None
+    # never the root: it names the whole design ("... Toolhead Assembly")
+    levels = range(len(part.path) - 1, 0, -1)
+    if rule.scope == "near":
+        levels = list(levels)[:1]
+    hits = [d for d in levels if rule.hit(part.path[d])]
+    if not hits:
+        return None
+    return "/".join(part.path[: min(hits) + 1])
 
 
 def classify(part: Part) -> Role:
-    leaf = part.name.lower()
-    full = part.full_name.lower()
     extent = part.bbox[1] - part.bbox[0]
     for rule in RULES:
-        if rule.max_volume is not None and part.volume > rule.max_volume:
+        key = _match(part, rule)
+        if key is None:
             continue
-        if rule._re.search(leaf if rule.leaf_only else full):
-            role = Role(rule.role, rule.material, rule.density, kind=rule.kind,
-                        reason=f"name matches {rule.kind}", group_mass_g=rule.group_mass_g)
-            if rule.group:
-                role.group = _group_key(part, rule)
-            if rule.role == "ground" and extent.max() < 60:
-                continue   # a short thing called "rail"-something is not the rail
-            return role
+        role = Role(rule.role, rule.material, rule.density, kind=rule.kind,
+                    reason=f"name matches {rule.kind}", group_mass_g=rule.group_mass_g)
+        if rule.group:
+            role.group = key
+        if rule.group_mass_g and key.endswith(f"#{part.id}"):
+            # a lone part, not a fan assembly: CAD often splits one fan into housing
+            # and rotor, and each piece must not get the whole catalogue mass
+            role.group_mass_g = min(rule.group_mass_g, FAN_MAX_DENSITY * part.volume / 1000.0)
+        return role
     if extent.max() > GROUND_LENGTH:
         return Role("ground", kind="frame", reason=f"{extent.max():.0f} mm long: assumed frame")
     if part.volume >= MESH_MIN_VOLUME:
