@@ -1,0 +1,128 @@
+<script lang="ts">
+  import { onMount, untrack } from 'svelte';
+  import { toast } from 'svelte-sonner';
+  import { app } from '$lib/state.svelte';
+  import { Viewer } from '$lib/viewer';
+  import { fmt, ROLES, ROLE_LABEL } from '$lib/format';
+  import type { Results } from '$lib/types';
+  import * as Tabs from '$lib/components/ui/tabs';
+  import { Slider } from '$lib/components/ui/slider';
+  import { Button } from '$lib/components/ui/button';
+  import PauseIcon from '@lucide/svelte/icons/pause';
+  import PlayIcon from '@lucide/svelte/icons/play';
+
+  let el: HTMLDivElement;
+  let viewer = $state<Viewer | null>(null);
+  let theme = $state(0);
+  let lastReframe = -1;
+  let setupSeq = 0, resultSeq = 0;
+  let built = $state.raw<Results | null>(null);   // the results the 3D mesh was built from
+
+  onMount(() => {
+    const v = new Viewer(el);
+    v.onTheme = () => theme++;
+    v.onPick = (p) => {
+      app.selected = p ? p.id : null;
+      if (p) {
+        app.openGroups[p.role] = true;
+        requestAnimationFrame(() => document.querySelector(`[data-part="${p.id}"]`)?.scrollIntoView({ block: 'nearest' }));
+      }
+    };
+    viewer = v;
+    return () => { v.dispose(); viewer = null; };
+  });
+
+  // setup scene: the CAD parts, coloured by role, with what was detected
+  $effect(() => {
+    const v = viewer, id = app.id, s = app.summary, rf = app.reframe;
+    theme;
+    if (!v || !id) return;
+    const seq = ++setupSeq;
+    if (!s) { v.buildSetup(null, false); return; }
+    v.loadGeometry(id).then(() => {
+      if (seq !== setupSeq) return;
+      v.buildSetup(s, rf !== lastReframe);
+      lastReframe = rf;
+      v.select(untrack(() => app.selected));
+    }).catch((e) => toast.error(e.message));
+  });
+
+  // results scene: the meshed model, animated
+  $effect(() => {
+    const v = viewer, id = app.id, res = app.results;
+    if (!v || !id) return;
+    const seq = ++resultSeq;
+    built = null;
+    (async () => {
+      if (res) await v.loadGeometry(id);
+      if (seq !== resultSeq) return;
+      await v.buildResults(id, res);
+      if (seq !== resultSeq) return;
+      built = res;
+    })().catch((e) => toast.error(e.message));
+  });
+
+  $effect(() => {
+    const v = viewer, res = built, k = app.mode, id = app.id;
+    if (!v || !res || !id || res !== app.results) return;
+    v.showMode(id, res, Math.min(k, res.modes.length - 1)).catch((e) => toast.error(e.message));
+  });
+
+  $effect(() => { viewer?.select(app.selected); });
+  $effect(() => { viewer?.setTab(app.tab); });
+  $effect(() => { if (viewer) { viewer.playing = app.playing; viewer.amp = app.amp; } });
+
+  const legend = $derived.by(() => {
+    const s = app.summary;
+    if (!s) return [];
+    return ROLES.filter((r) => r !== 'ground' && s.parts.some((p) => p.role === r));
+  });
+
+  const hint = $derived.by(() => {
+    if (app.tab === 'setup') {
+      const p = app.selected == null ? null : app.summary?.parts.find((x) => x.id === app.selected);
+      return p ? `${p.name} · ${ROLE_LABEL[p.role]} · ${fmt(p.mass_g)} g · ${p.reason}` : '';
+    }
+    const res = app.results;
+    if (!res) return 'No results yet. Run the analysis first.';
+    const m = res.modes[app.mode];
+    return m ? `Mode ${m.index}: ${fmt(m.freq_hz)} Hz — motion exaggerated` : '';
+  });
+</script>
+
+<section class="flex min-h-0 min-w-0 flex-col">
+  <div class="bg-card flex flex-wrap items-center gap-3 border-b px-2.5 py-1.5">
+    <Tabs.Root bind:value={app.tab}>
+      <Tabs.List>
+        <Tabs.Trigger value="setup">Setup</Tabs.Trigger>
+        <Tabs.Trigger value="results">Results</Tabs.Trigger>
+      </Tabs.List>
+    </Tabs.Root>
+    <span class="flex-1"></span>
+    {#if app.tab === 'results'}
+      <label class="text-muted-foreground flex items-center gap-2" for="exaggeration">
+        Exaggeration
+        <Slider id="exaggeration" type="single" min={0.2} max={3} step={0.1} bind:value={app.amp} class="w-32" aria-label="Exaggeration" />
+      </label>
+      <Button variant="ghost" size="sm" onclick={() => (app.playing = !app.playing)}>
+        {#if app.playing}<PauseIcon />Pause{:else}<PlayIcon />Play{/if}
+      </Button>
+    {/if}
+  </div>
+  <div bind:this={el} class="relative min-h-0 flex-1 overflow-hidden" style="background: var(--viewport)" data-testid="viewport">
+    {#if hint}
+      <div class="bg-card/85 pointer-events-none absolute top-2.5 left-2.5 max-w-[70%] rounded-md px-2.5 py-1.5 backdrop-blur-sm">{hint}</div>
+    {/if}
+    {#if app.tab === 'setup' && legend.length}
+      <div class="bg-card/85 pointer-events-none absolute bottom-2.5 left-2.5 flex flex-col gap-1 rounded-md px-2.5 py-2 text-xs backdrop-blur-sm">
+        {#each legend as r (r)}
+          <div class="flex items-center gap-1.5"><span class="size-2.5 rounded-[2px]" style="background: var(--role-{r})"></span>{ROLE_LABEL[r]}</div>
+        {/each}
+        <div class="flex items-center gap-1.5"><span class="size-2.5 rounded-full" style="background: var(--marker-nozzle)"></span>Nozzle</div>
+        {#if app.summary?.sensor}
+          <div class="flex items-center gap-1.5"><span class="size-2.5" style="background: var(--marker-sensor)"></span>Accelerometer</div>
+        {/if}
+      </div>
+    {/if}
+  </div>
+</section>
