@@ -4,7 +4,7 @@ export type Vec3 = [number, number, number];
 export type Role = 'mesh' | 'rigid' | 'mass' | 'fastener' | 'carriage' | 'ground' | 'ignore';
 
 export interface Status {
-  job?: 'ingest' | 'refresh' | 'run';
+  job?: 'ingest' | 'refresh' | 'run' | 'fit';
   state: 'idle' | 'running' | 'done' | 'error';
   message: string;
   error?: string | null;
@@ -18,6 +18,8 @@ export interface Project {
   created?: number;
   status: Status;
   has_results: boolean;
+  /** results are behind the setup: 'fast' needs seconds to fix, 'full' a new analysis */
+  stale?: false | 'fast' | 'full';
   headline: { mass_g: number; modes_hz: number[] } | null;
 }
 
@@ -46,6 +48,7 @@ export interface Sensor { point: Vec3; source: string }
 export interface Summary {
   parts: Part[];
   assumed?: Record<string, number>;
+  from_profile?: string[];
   com_offset?: { along_rail: number; out: number; up: number; distance: number } | null;
   sensor?: Sensor | null;
   fasteners: Fastener[];
@@ -89,7 +92,22 @@ export interface Mode {
 
 export interface RigidBody { name: string; kind: string; part_ids: number[]; center: Vec3; translation: Vec3[]; rotation: Vec3[] }
 
-export interface Measured { freq_hz: number[]; psd: number[]; shaper: ShaperRec }
+export interface Measured { freq_hz: number[]; psd: number[]; shaper: ShaperRec; amp?: number[] }
+
+export interface FitChange {
+  name: string; label: string; keys: string[];
+  old: Record<string, number>; new: Record<string, number>;
+  factor: number; at_limit: boolean;
+}
+export interface Fit {
+  axes: string[];
+  range_hz: [number, number];
+  changes: FitChange[];
+  undetermined: { name: string; label: string }[];
+  params: Record<string, number>;
+  error: { before: number; after: number };
+}
+export interface Profile { params?: Record<string, number>; source?: string; saved?: number }
 
 export interface Results {
   mass_g: number;

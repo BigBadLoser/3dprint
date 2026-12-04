@@ -77,14 +77,59 @@ summed, as Klipper does.
 Under each response is the **input shaper Klipper would suggest** for it: type,
 frequency and the highest acceleration that keeps smoothing in bounds. It uses
 the method of Klipper's `SHAPER_CALIBRATE`, so it is one number per axis to
-compare designs by. You can overlay a measured resonance CSV from Klipper
-(`TEST_RESONANCES`) on either chart; it is scaled to the model's peak, and gets
-its own shaper suggestion next to the model's.
+compare designs by. Klipper's test shakes harder the higher the frequency and
+then divides the measured power by frequency; the suggestion weighs the model's
+response the same way, so the two are comparable.
+
+You can overlay a measured resonance CSV from Klipper on either chart
+(`resonances_*.csv` from `TEST_RESONANCES`, or `calibration_data_*.csv` from
+`SHAPER_CALIBRATE`). It is converted to motion per commanded motion, scaled to
+the model's peak (a measurement has no absolute scale), and gets its own shaper
+suggestion next to the model's.
+
+### Changing assumptions takes seconds
+
+The slow part of an analysis (meshing and the finite-element solve) is done with
+the rail block clamped. Belts, rail bearing and gantry all act on the rail
+block, which is rigid, so they are added afterwards to a small model: the rail
+block's six freedoms plus the clamped modes. That is exact, not an
+approximation, and re-solving it takes milliseconds. So after the first run,
+changing belt stiffness or width, rail stiffness, the gantry, damping or the
+accelerometer position updates the results in a few seconds (most of that is
+reading the geometry back in). The printed parts' modulus is updated the same
+way, scaling each clamped mode by how much of its flexing is in printed parts.
+Changing parts, roles, mesh size, screw grip or print density needs a new
+analysis; the status line says when results are behind.
+
+### Fitting the model to your printer
+
+With a measured CSV loaded for one or both axes, **Fit** adjusts what the CAD
+cannot know until the response at the accelerometer follows the measurement
+between 10 and 200 Hz:
+
+- belt stiffness along the rail, and in the gantry's travel direction
+- damping
+- stiffness of the printed parts
+- rail block stiffness
+
+It compares the curves on a log scale with the overall level left free, starts
+from a spread of stiffness guesses so it does not settle on the wrong peak, and
+pulls weakly towards the starting values. Anything the measurement does not
+depend on is left alone and listed (the rail block usually: it is far stiffer
+than everything around it). You see old and new values and how far apart the
+curves were before and after, and choose: use them for this project, or save
+them as the **printer profile**, which every project uses wherever its own
+value is left empty. That is how a fit on the toolhead you have carries over to
+the design you are thinking of printing.
+
+The fit cannot fix what is not in the model. If a value runs to its limit, or
+the gap stays large, something else is off: a joint that is softer than
+modelled, a part with the wrong role, or the accelerometer in a different place.
 
 ## Where the numbers come from
 
-Nothing is fitted yet. Defaults come from published data, and every one can be
-overridden under "Model assumptions":
+Until you fit to a measurement, defaults come from published data, and every
+one can be overridden under "Model assumptions":
 
 | Input | Default | Source |
 |---|---|---|
@@ -155,5 +200,5 @@ direction is the moving mass on the belts, and Xol is a quarter lighter. Flexing
 inside either toolhead shows up only as bumps of 0.1 to 1 times the commanded
 motion, against 15 at the main peak. Real shaper graphs usually show more going
 on above the main peak than that, which says the model's joints, damping or
-gantry supports are still too kind. Fitting them to a measured resonance test is
-the next step.
+gantry supports are still too kind. Fitting them to a measured resonance test
+(above) is how to find out which.

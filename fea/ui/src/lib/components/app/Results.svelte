@@ -4,6 +4,7 @@
   import type { ShaperRec } from '$lib/types';
   import ResponseChart, { type Series } from './ResponseChart.svelte';
   import ModesTable from './ModesTable.svelte';
+  import FitBox from './FitBox.svelte';
   import * as ToggleGroup from '$lib/components/ui/toggle-group';
   import { Switch } from '$lib/components/ui/switch';
   import { Label } from '$lib/components/ui/label';
@@ -36,8 +37,8 @@
         else missing = `${app.name(app.compareId)} has no response at the accelerometer. Run it again to get one.`;
       }
       if (meas) {
-        // a measured spectrum has its own units: scale it to the model's peak to compare frequencies
-        const amp = resample(meas.freq_hz, meas.psd.map(Math.sqrt), f);
+        // a measurement has no absolute scale: bring it to the model's peak to compare shapes
+        const amp = resample(meas.freq_hz, meas.amp ?? meas.psd.map(Math.sqrt), f);
         const k = Math.max(...own) / (Math.max(...amp.filter(Number.isFinite)) || 1);
         series.push({ name: 'measured (scaled)', color: 'var(--series-ref)', y: amp.map((v) => v * k) });
       }
@@ -117,6 +118,8 @@
         </div>
       </div>
     {/each}
+
+    {#if res.measured?.x || res.measured?.y || app.fit}<FitBox />{/if}
 
     <h2 class="text-muted-foreground mt-1 text-xs font-semibold tracking-wide uppercase">Modes</h2>
     <ModesTable />

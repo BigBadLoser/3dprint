@@ -46,3 +46,16 @@ def test_rigid_body_on_springs():
     assert red.freqs[1] == pytest.approx(f_rot, rel=1e-4)
     assert red.gamma[0, 0] ** 2 == pytest.approx(1e-3, rel=1e-6)      # all the mass moves in X
     assert sum(red.energy[0].values()) == pytest.approx(0.5 * (2 * np.pi * f_x) ** 2, rel=1e-6)
+
+
+def test_fingerprints():
+    from tfea.params import base_key, full_key
+    setup = {"roles": {"1": {"role": "mesh"}}, "params": {"mesh_size": 4.0, "k_belt": None, "damping": 0.03}}
+    # a trip through the browser turns 4.0 into 4
+    assert base_key({**setup, "params": {**setup["params"], "mesh_size": 4}}) == base_key(setup)
+    # the supports and damping are cheap to change; the mesh is not
+    fast = {**setup, "params": {**setup["params"], "k_belt": 120.0, "damping": 0.05}}
+    assert base_key(fast) == base_key(setup) and full_key(fast, None) != full_key(setup, None)
+    assert base_key({**setup, "params": {**setup["params"], "mesh_size": 3.0}}) != base_key(setup)
+    assert base_key({**setup, "roles": {"1": {"role": "ignore"}}}) != base_key(setup)
+    assert full_key(setup, {"k_belt": 100.0}) != full_key(setup, None)

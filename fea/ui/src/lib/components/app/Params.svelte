@@ -13,6 +13,7 @@
     ['printed_density', 'Printed part density, as meshed (g/cm³)'],
     ['belt_width', 'Belt width (mm)'],
     ['k_belt', 'Belt stiffness at the toolhead (N/mm)'],
+    ['k_belt_y', 'Belt stiffness at the gantry (N/mm)'],
     ['k_rail_radial', 'Rail block stiffness, into rail (N/mm)'],
     ['k_rail_lateral', 'Rail block stiffness, across rail (N/mm)'],
     ['beam_span', 'X beam span (mm)'],
@@ -23,7 +24,7 @@
     ['n_modes', 'Number of modes'],
   ];
   // values worked out from the assembly or from data sheets: empty means "use the worked-out value"
-  const AUTO = new Set(['printed_E', 'printed_density', 'k_belt', 'k_rail_radial', 'k_rail_lateral', 'beam_span']);
+  const AUTO = new Set(['printed_E', 'printed_density', 'k_belt', 'k_belt_y', 'damping', 'k_rail_radial', 'k_rail_lateral', 'beam_span']);
   const FILAMENTS = ['ASA', 'ABS', 'PETG', 'PLA', 'PC'];
   const GANTRY = { auto: 'flexes (from the CAD, or a 2020 + MGN12)', fixed: 'held rigid' };
   const AXES = ['X', 'Y', 'Z'];
@@ -55,6 +56,7 @@
       ...(sum?.assumed || {}), beam_span: app.results?.gantry?.span,
     } as Record<string, number | undefined>;
   });
+  const fromProfile = $derived(app.summary?.from_profile ?? []);
   const sensorAuto = $derived(app.summary?.sensor?.point ?? app.results?.sensor?.point ?? null);
 
   async function apply() {
@@ -69,7 +71,7 @@
     p.sensor_point = xyz.every(Number.isFinite) ? [xyz[0], xyz[1], xyz[2]] : null;
     p.printed_material = material;
     p.gantry = gantry;
-    if (await app.saveSetup()) toast('Assumptions saved. Run the analysis to see their effect.');
+    if (await app.saveSetup()) toast('Assumptions saved.');
   }
 </script>
 
@@ -107,9 +109,15 @@
       <p class="text-muted-foreground col-span-2 text-xs">
         Empty fields use the value shown in grey: from the filament data sheet, the rail maker's catalogue, the belt maker's data or the CAD.
         Type a number to override, clear it to go back. The accelerometer position is used only when all three are filled.
-        Use the same values for every design you compare.
+        Use the same values for every design you compare. Changes to belts, rail, gantry, damping, modulus and accelerometer show in the results within seconds; the rest need a new analysis.
       </p>
     </div>
+    {#if fromProfile.length}
+      <p class="text-muted-foreground mb-2 flex items-center gap-2 text-xs" data-testid="profile-note">
+        <span class="flex-1">{fromProfile.length} of the grey values were fitted to a measurement{app.profile.source ? ` on ${app.profile.source}` : ''} and saved as the printer profile.</span>
+        <Button variant="outline" size="xs" onclick={() => app.forgetProfile()} disabled={app.running}>Forget profile</Button>
+      </p>
+    {/if}
     <Button variant="outline" onclick={apply} disabled={app.running}>Apply</Button>
   </Collapsible.Content>
 </Collapsible.Root>

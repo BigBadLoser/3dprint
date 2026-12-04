@@ -1,6 +1,6 @@
 import { toast } from 'svelte-sonner';
 import { api } from './api';
-import type { Project, Results, Setup, Status, Summary, Role } from './types';
+import type { Fit, Profile, Project, Results, Setup, Status, Summary, Role } from './types';
 
 export type Tab = 'setup' | 'results';
 export type Where = 'nozzle' | 'sensor';
@@ -15,6 +15,8 @@ class AppState {
   results = $state.raw<Results | null>(null);
   compare = $state.raw<Results | null>(null);
   status = $state<Status | null>(null);
+  fit = $state.raw<Fit | null>(null);
+  profile = $state.raw<Profile>({});
   tab = $state<Tab>('setup');
   mode = $state(0);
   playing = $state(true);
@@ -38,6 +40,7 @@ class AppState {
     try {
       this.projects = await api<Project[]>('projects');
     } catch (e) { toast.error((e as Error).message); }
+    this.profile = await api<Profile>('profile').catch(() => ({}));
     this.loaded = true;
     const saved = localStorage.getItem('tfea-project');
     const first = this.projects.find((p) => p.id === saved) || this.projects[0];
@@ -46,7 +49,7 @@ class AppState {
 
   async open(id: string) {
     this.id = id;
-    this.summary = null; this.setup = null; this.results = null;
+    this.summary = null; this.setup = null; this.results = null; this.fit = null;
     this.selected = null; this.mode = 0; this.lastState = null; this.tab = 'setup';
     this.status = this.project?.status ?? null;
     this.where = { x: null, y: null };
@@ -65,6 +68,7 @@ class AppState {
     const results = has ? await api<Results>(`projects/${id}/results`).catch(() => null) : null;
     if (id !== this.id) return;
     this.summary = summary; this.setup = setup; this.results = results;
+    this.fit = await api<Fit | null>(`projects/${id}/fit`).catch(() => null);
     if (results && this.mode >= results.modes.length) this.mode = 0;
     if (reframe) this.reframe++;
   }
@@ -110,6 +114,48 @@ class AppState {
       await api(`projects/${this.id}/run`, { method: 'POST' });
       this.lastState = 'running';
       await this.poll();
+    } catch (e) { toast.error((e as Error).message); }
+  }
+
+  /** start a server job and follow it */
+  private async job(path: string) {
+    try {
+      await api(`projects/${this.id}/${path}`, { method: 'POST' });
+      this.lastState = 'running';
+      await this.poll();
+    } catch (e) { toast.error((e as Error).message); }
+  }
+
+  /** bring results up to date when that needs no new mesh */
+  update() { return this.job('update'); }
+  runFit() { return this.job('fit'); }
+
+  async discardFit() {
+    this.fit = null;
+    await api(`projects/${this.id}/fit`, { method: 'DELETE' }).catch(() => null);
+  }
+
+  /** take the fitted values: for this project, or as the printer profile every project falls back on */
+  async applyFit(everywhere: boolean) {
+    const fit = this.fit, p = this.setup?.params;
+    if (!fit || !p) return;
+    try {
+      if (everywhere) {
+        this.profile = await api<Profile>('profile', {
+          method: 'PUT',
+          body: JSON.stringify({ params: fit.params, source: this.name(this.id) }),
+        });
+      }
+      for (const [k, v] of Object.entries(fit.params)) p[k] = everywhere ? null : +v.toPrecision(4);
+      await this.discardFit();
+      if (await this.saveSetup()) toast(everywhere ? 'Saved as the printer profile.' : 'Fitted values applied.');
+    } catch (e) { toast.error((e as Error).message); }
+  }
+
+  async forgetProfile() {
+    try {
+      this.profile = await api<Profile>('profile', { method: 'DELETE' });
+      await this.update();
     } catch (e) { toast.error((e as Error).message); }
   }
 

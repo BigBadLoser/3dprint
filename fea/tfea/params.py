@@ -52,14 +52,27 @@ PROFILE_PARAMS = ("belt_width", "k_belt", "k_belt_y", "k_rail_radial", "k_rail_l
 BASE_EXTRA_MODES = 12    # clamped modes kept beyond the number of modes asked for
 
 
+def _canon(v):
+    """4 and 4.0 are the same setting: a setup that has been through the browser must not look changed."""
+    if isinstance(v, bool) or v is None or isinstance(v, str):
+        return v
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, dict):
+        return {str(k): _canon(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_canon(x) for x in v]
+    return v
+
+
 def base_key(setup: dict) -> str:
     """Changes exactly when the slow part of the analysis has to be redone."""
     slow = {k: v for k, v in {**DEFAULT_PARAMS, **setup.get("params", {})}.items() if k not in FAST_PARAMS}
-    blob = json.dumps({"roles": setup.get("roles"), "params": slow, "v": 1}, sort_keys=True)
+    blob = json.dumps(_canon({"roles": setup.get("roles"), "params": slow, "v": 1}), sort_keys=True)
     return hashlib.sha1(blob.encode()).hexdigest()
 
 
 def full_key(setup: dict, profile: dict | None) -> str:
     """Changes whenever the results would."""
-    blob = json.dumps({"setup": setup, "profile": profile or {}, "v": 1}, sort_keys=True)
+    blob = json.dumps(_canon({"setup": setup, "profile": profile or {}, "v": 1}), sort_keys=True)
     return hashlib.sha1(blob.encode()).hexdigest()
