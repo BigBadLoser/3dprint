@@ -4,7 +4,7 @@
 #   [step_check]
 #
 #   STEP_CHECK_MARK      remember every stepper's MCU position now
-#   STEP_CHECK_REPORT    print the change since the mark
+#   STEP_CHECK_REPORT    print the change since the mark (X/Y; Z=1 adds Z)
 #
 # A stepper that slips loses whole electrical cycles (4 full steps), so a
 # change near a multiple of 4 full steps is a slip somewhere (during the
@@ -50,10 +50,13 @@ class StepCheck:
         lines = []
         diffs = {}
         worst = 0
+        show_z = gcmd.get_int("Z", 0)
         for s in self._steppers():
             name = s.get_name()
             if name not in self.mark:
                 continue
+            if name.startswith("stepper_z") and not show_z:
+                continue        # Z is only re-homed by the tests; Z=1 to show it
             d = s.get_mcu_position() - self.mark[name]
             diffs[name] = (d, s)
             fsr, ms = self._microsteps(s)
