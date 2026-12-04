@@ -43,6 +43,7 @@ const b64 = (s, T) => {
   return new T(u8.buffer);
 };
 const fmt = (x, d = 1) => Number(x).toFixed(d);
+const axisName = (v) => ['X', 'Y', 'Z'][v.findIndex((x) => Math.abs(x) > 0.9)] || `(${v.map((x) => fmt(x, 2)).join(', ')})`;
 
 // ---------------------------------------------------------------- 3D scene
 const view = (() => {
@@ -325,7 +326,6 @@ function renderDetected() {
   const live = s.parts.filter((p) => !['ground', 'ignore'].includes(p.role));
   const mass = live.reduce((a, p) => a + p.mass_g, 0);
   const f = s.frame;
-  const axisName = (v) => ['X', 'Y', 'Z'][v.findIndex((x) => Math.abs(x) > 0.9)] || v.map((x) => fmt(x, 2)).join(', ');
   const warn = [...s.warnings, ...(state.results?.warnings || [])];
   el.innerHTML = `<h2>Detected</h2><dl class="kv">
     <dt>Moving mass</dt><dd>${fmt(mass, 0)} g</dd>
@@ -419,10 +419,11 @@ function renderResults() {
   const cmp = state.compare, name = (id) => state.projects.find((p) => p.id === id)?.name || '';
   const charts = $('charts');
   charts.innerHTML = '';
-  for (const [key, label] of [['x', 'Shaken along the rail (X)'], ['y', 'Shaken across the rail (Y)']]) {
+  const ax = axisName(res.frame.axis), across = axisName(res.frame.radial);
+  for (const [key, label] of [['x', `Shaken along the rail (${ax})`], ['y', `Shaken across the rail (${across})`]]) {
     const series = [{ name: name(state.id), color: css('--series-1'), y: res.frf[key] }];
     if (cmp) series.push({ name: name(state.compareId), color: css('--series-2'), y: cmp.frf[key] });
-    charts.append(chart(`${label}: nozzle motion ÷ rail motion`, res.frf.freq_hz, series));
+    charts.append(chart(`${label}: nozzle motion ÷ rail motion, same direction`, res.frf.freq_hz, series));
   }
   renderModes();
 }
@@ -433,7 +434,8 @@ function renderModes() {
   const cmp = state.compare;
   const dirText = (m) => {
     const d = m.nozzle_dir, v = [Math.abs(d.along_rail), Math.abs(d.across_rail), Math.abs(d.third)];
-    const tot = Math.hypot(...v) || 1, names = ['along rail', 'across rail', 'vertical'];
+    const tot = Math.hypot(...v) || 1, f = res.frame;
+    const names = [`${axisName(f.axis)} (along rail)`, axisName(f.radial), axisName(f.lateral)];
     const i = v.indexOf(Math.max(...v));
     return tot < 1e-9 ? '—' : `${names[i]} ${fmt(100 * (v[i] / tot) ** 2, 0)}%`;
   };
@@ -540,6 +542,15 @@ $('file').addEventListener('change', async (ev) => {
 $('run-btn').addEventListener('click', async () => {
   try { await api(`projects/${state.id}/run`, { method: 'POST' }); state.lastState = 'running'; poll(); }
   catch (e) { toast(e.message); }
+});
+$('rename-btn').addEventListener('click', async () => {
+  const p = state.projects.find((x) => x.id === state.id);
+  const name = p && prompt('Name for this design', p.name);
+  if (!name || !name.trim()) return;
+  try {
+    Object.assign(p, await api(`projects/${p.id}`, { method: 'PATCH', body: JSON.stringify({ name: name.trim() }) }));
+    renderProjects(); renderResults();
+  } catch (e) { toast(e.message); }
 });
 $('delete-btn').addEventListener('click', async () => {
   const p = state.projects.find((x) => x.id === state.id);

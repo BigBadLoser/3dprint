@@ -125,7 +125,10 @@ def run_ccx(workdir: str, job: str = "model", threads: int | None = None, progre
     if exe is None:
         raise RuntimeError("CalculiX (ccx) is not installed or not on PATH")
     n = str(threads or os.cpu_count() or 1)
-    env = dict(os.environ, OMP_NUM_THREADS=n, CCX_NPROC_EQUATION_SOLVER=n, CCX_NPROC_STIFFNESS=n)
+    # The multithreaded SPOOLES factorisation is not reproducible: the same deck gives
+    # slightly different eigenvalues from run to run and occasionally badly wrong mode
+    # shapes. Assembly and stress recovery are fine in parallel; the solver runs serial.
+    env = dict(os.environ, OMP_NUM_THREADS=n, CCX_NPROC_STIFFNESS=n, CCX_NPROC_EQUATION_SOLVER="1")
     progress("solving (CalculiX)")
     with open(os.path.join(workdir, "ccx.log"), "w") as log:
         proc = subprocess.run([exe, "-i", job], cwd=workdir, stdout=log, stderr=subprocess.STDOUT, env=env)

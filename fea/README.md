@@ -78,10 +78,15 @@ Known simplifications:
 - Damping is one number (3 %), so peak heights are indicative only.
 - "Up" is assumed to be +Z in the CAD.
 
+Results are reproducible: the same model gives the same numbers every run, and a
+part that did not change between two uploads reuses its mesh. The linear solver
+runs on one thread because CalculiX's multithreaded SPOOLES factorisation gave
+different answers from run to run.
+
 ## Stock Stealthburner + Clockwork 2 as a baseline
 
 `Stealthburner_CW2.5_Assembly.step` from the Voron repository, default assumptions,
-about 300 000 nodes, six to seven minutes on four cores:
+about 280 000 nodes, several minutes on four cores:
 
 | Mode | Hz | What moves |
 |---|---|---|
