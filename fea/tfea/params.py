@@ -71,7 +71,9 @@ def _canon(v):
 
 def base_key(setup: dict) -> str:
     """Changes exactly when the slow part of the analysis has to be redone."""
-    slow = {k: v for k, v in {**DEFAULT_PARAMS, **setup.get("params", {})}.items() if k not in FAST_PARAMS}
+    # an empty value means the same as leaving the setting out
+    slow = {k: v for k, v in {**DEFAULT_PARAMS, **setup.get("params", {})}.items()
+            if k not in FAST_PARAMS and v is not None}
     blob = json.dumps(_canon({"roles": setup.get("roles"), "params": slow, "v": 2}), sort_keys=True)
     return hashlib.sha1(blob.encode()).hexdigest()
 

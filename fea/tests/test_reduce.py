@@ -53,6 +53,7 @@ def test_fingerprints():
     setup = {"roles": {"1": {"role": "mesh"}}, "params": {"mesh_size": 4.0, "k_belt": None, "damping": 0.03}}
     # a trip through the browser turns 4.0 into 4
     assert base_key({**setup, "params": {**setup["params"], "mesh_size": 4}}) == base_key(setup)
+    assert base_key({**setup, "params": {**setup["params"], "printed_density": None}}) == base_key(setup)
     # the supports and damping are cheap to change; the mesh is not
     fast = {**setup, "params": {**setup["params"], "k_belt": 120.0, "damping": 0.05}}
     assert base_key(fast) == base_key(setup) and full_key(fast, None) != full_key(setup, None)

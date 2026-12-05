@@ -78,7 +78,7 @@ class Problem:
 
     def curves(self, x) -> dict:
         p = self.params(x)
-        red, _ = self.rig.solve(p)
+        red, _ = self.rig.solve(p, detail=False)
         return {ax: self.rig.response_axis(red, f, p["damping"], ax) for ax, (f, _) in self.axes.items()}
 
     def misfit(self, x) -> np.ndarray:

@@ -13,6 +13,7 @@ this small model afterwards; changing them needs only a tiny eigen-solve.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import cached_property
 
 import numpy as np
 import scipy.linalg
@@ -103,6 +104,11 @@ class Base:
     def n(self) -> int:
         return len(self.lam)
 
+    @cached_property
+    def KJ(self) -> np.ndarray:
+        """Stiffness of the screw joints as the modes and static shapes see it."""
+        return self.joint_S @ self.joint_S.T
+
 
 @dataclass
 class Spring:
@@ -161,7 +167,7 @@ class Reduced:
 
 
 def solve(base: Base, springs: list[Spring], gantry=None, printed_scale: float = 1.0,
-          n_modes: int | None = None, joint_scale: float = 1.0) -> Reduced:
+          n_modes: int | None = None, joint_scale: float = 1.0, detail: bool = True) -> Reduced:
     """Modes of the toolhead on the given supports.
 
     `printed_scale` multiplies the stiffness of the printed parts: each clamped
@@ -186,7 +192,7 @@ def solve(base: Base, springs: list[Spring], gantry=None, printed_scale: float =
     K[6 + ng:, 6 + ng:] = np.diag(lam)
     has_joints = base.joint_S.size > 0
     if has_joints and joint_scale != 1.0:
-        K[6 + ng:, 6 + ng:] += (joint_scale - 1.0) * (base.joint_S @ base.joint_S.T)
+        K[6 + ng:, 6 + ng:] += (joint_scale - 1.0) * base.KJ
 
     centers = {"carriage": (0, base.center)}
     if gantry is not None:
@@ -233,6 +239,9 @@ def solve(base: Base, springs: list[Spring], gantry=None, printed_scale: float =
         gamma[:, d] = V.T @ (M @ r)
 
     eta = V[6 + ng:].T
+    if not detail:      # frequencies and shapes only: all a fit needs, and several times quicker
+        return Reduced(freqs, V[:6].T, V[6:12].T if gantry is not None else None, eta, gamma,
+                       [], np.zeros((0, 0)), np.zeros((0, 0)), n_free, base.center)
     energy = []
     for j in range(len(freqs)):
         e: dict[str, float] = {}

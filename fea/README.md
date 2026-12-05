@@ -209,18 +209,18 @@ they are worked out from the forces at the supports instead.
 default assumptions on a 370 mm 2020 beam with 6 mm belts. The Xol file holds a
 probe carriage, a CPAP variant and four hotend mounts on top of each other; the
 alternates detection picks the standard carriage and a Rapido mount without help.
-About 310 000 and 140 000 nodes, six and four minutes on four cores.
+About 280 000 and 140 000 nodes, roughly ten and six minutes on four cores.
 
 | | Stealthburner + CW2 | Xol + Sherpa Mini |
 |---|---|---|
 | Toolhead mass | 554 g | 419 g |
 | Centre of mass from the rail block | 35 mm | 25 mm |
 | Gantry on its belts (Y) | 40 Hz | 43 Hz |
-| Toolhead on its belts (X) | 63 Hz | 71 Hz |
-| Toolhead rocking, X beam bending and twisting | 103, 133 Hz | 114, 131 Hz |
-| First mode with the extruder flexing | 204 Hz | 190 Hz |
-| Suggested shaper, X | ZV 63 Hz, 16 900 mm/s² | ZV 71 Hz, 21 800 mm/s² |
-| Suggested shaper, Y | ZV 41 Hz, 6 500 mm/s² | ZV 43 Hz, 7 300 mm/s² |
+| Toolhead on its belts (X) | 62 Hz | 70 Hz |
+| Toolhead rocking, X beam bending and twisting | 98, 120 Hz | 111, 116 Hz |
+| First mode with the extruder flexing | 183 Hz | 169 Hz |
+| Suggested shaper, X | ZV 63 Hz, 16 500 mm/s² | ZV 70 Hz, 21 200 mm/s² |
+| Suggested shaper, Y | ZV 40 Hz, 6 400 mm/s² | ZV 43 Hz, 7 300 mm/s² |
 
 Xol comes out ahead on both axes, and the reason is mass: the main peak in each
 direction is the moving mass on the belts, and Xol is a quarter lighter. Flexing
@@ -229,3 +229,12 @@ motion, against 15 at the main peak. Real shaper graphs usually show more going
 on above the main peak than that, which says the model's joints, damping or
 gantry supports are still too kind. Fitting them to a measured resonance test
 (above) is how to find out which.
+
+How much the joints matter: with welded joints the rocking and extruder modes
+above sit at 103, 133 and 204 Hz for the Stealthburner; with joints as springs
+at their worked-out stiffness, 98, 120 and 183 Hz. With every joint ten times
+softer, Xol's 111 Hz mode drops to 80 Hz and its 169 Hz mode to 126 Hz. Joint
+stiffness is the assumption the upper modes are most sensitive to, and the one
+with the least data behind it. In a fit it partly trades off against the
+stiffness of the printed parts (both soften the same modes), so trust their
+combined effect more than either number alone.

@@ -228,7 +228,7 @@ def summarize_setup(parts: list[Part], setup: dict, feats: dict, profile: dict |
 
 
 def solve_base(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None = None,
-               progress=lambda m: None, feats: dict | None = None) -> None:
+               progress=lambda m: None, feats: dict | None = None, profile: dict | None = None) -> None:
     """The slow part: mesh, and the modes of the toolhead with its rail block clamped.
 
     Writes base.npz and base.json into workdir.
@@ -243,6 +243,11 @@ def solve_base(parts: list[Part], setup: dict, workdir: str, cache_dir: str | No
     materials = materials_for(params)
     model = build_model(parts, feats["roles"], feats["fasteners"], feats["frame"], feats["nozzle"],
                         params, cache_dir, progress)
+    # Solve at the joint stiffness in force now: later changes to it are worked out
+    # from here, and are most accurate close to where they started.
+    joint_base = float(resolve_params(setup, feats["frame"], profile).get("joint_stiffness") or 1.0)
+    for j in model.joints:
+        j.k_contact, j.k_shear, j.k_bolt = j.k_contact * joint_base, j.k_shear * joint_base, j.k_bolt * joint_base
     n_ask = int(params["n_modes"]) + BASE_EXTRA_MODES
     layout = write_deck(model, os.path.join(workdir, "model.inp"), n_ask, materials)
     t_mesh = time.time() - t0
@@ -354,6 +359,7 @@ def solve_base(parts: list[Part], setup: dict, workdir: str, cache_dir: str | No
     meta = {
         "key": base_key(setup),
         "E_printed": materials["printed"][0],
+        "joint_base": joint_base,
         "mass_g": model.total_mass / G_TO_T,
         "mass_breakdown_g": {
             "meshed parts": sum(model.bodies[bi].mass for bi in live) / G_TO_T,
@@ -442,12 +448,12 @@ class Rig:
             p["printed_E"] = self.meta["E_printed"]
         return p
 
-    def solve(self, params: dict, n_modes: int | None = None):
+    def solve(self, params: dict, n_modes: int | None = None, detail: bool = True):
         """(Reduced, Gantry) for fully worked-out assumptions."""
         gantry = gantry_from(self.section, params)
         red = solve_reduced(self.base, support_springs(self.frame, params, gantry), gantry,
                             float(params["printed_E"]) / self.meta["E_printed"], n_modes,
-                            float(params.get("joint_stiffness") or 1.0))
+                            float(params.get("joint_stiffness") or 1.0) / self.meta.get("joint_base", 1.0), detail)
         return red, gantry
 
     def response_axis(self, red, f: np.ndarray, damping: float, axis: str, where: str = "sensor") -> np.ndarray:
@@ -494,6 +500,11 @@ def resolve(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
         warnings.append(f"{red.n_free} zero-frequency mode(s) were discarded: some piece of the "
                         f"model is not held. Check the parts list for anything that should be fixed.")
 
+    drift = float(params.get("joint_stiffness") or 1.0) / meta.get("joint_base", 1.0)
+    if meta["screw_joints"] and not 1 / 3 <= drift <= 3:
+        warnings.append(f"Screw joint stiffness is now {drift:.2g} times what it was when this design was last "
+                        f"analysed in full. Results this far from there can be a few percent off above 100 Hz: "
+                        f"run the analysis again to make them exact.")
     frame = rig.frame
     phi_noz = red.at(rig.nozzle, base.phi_nozzle)
     phi_sen = None
@@ -578,5 +589,5 @@ def analyze(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
             progress=lambda m: None, profile: dict | None = None) -> dict:
     """Mesh, solve and post-process. Writes results.json and modes.npz into workdir."""
     feats = detect_features(parts, setup)
-    solve_base(parts, setup, workdir, cache_dir, progress, feats)
+    solve_base(parts, setup, workdir, cache_dir, progress, feats, profile)
     return resolve(parts, setup, workdir, cache_dir, progress, profile, feats)
