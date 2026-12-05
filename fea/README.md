@@ -236,7 +236,7 @@ About 360 000 and 270 000 nodes, roughly seventeen and thirteen minutes on four 
 Xol comes out ahead on both axes, and the reason is mass: the main peak in each
 direction is the moving mass on the belts, and Xol is a quarter lighter. Flexing
 inside either toolhead shows up only as bumps of 0.1 to 1 times the commanded
-motion, against 15 at the main peak. Real shaper graphs usually show more going
+motion, against about 5 at the main peak. Real shaper graphs usually show more going
 on above the main peak than that, which says the model's joints, damping or
 gantry supports are still too kind. Fitting them to a measured resonance test
 (above) is how to find out which.
