@@ -19,7 +19,7 @@ KNOBS = {
     "k_nod": ("beam end and rail block against nodding", ("k_beam_end", "k_rail_roll"), 0.03, 10.0),
     "printed_E": ("stiffness of the printed parts", ("printed_E",), 0.2, 3.0),
     "joint_stiffness": ("stiffness of the screw joints", ("joint_stiffness",), 0.03, 30.0),
-    "damping": ("damping ratio", ("damping",), 0.15, 6.0),
+    "damping": ("damping ratio", ("damping",), 0.1, 4.0),
 }
 PRIOR = 0.05          # pull towards the starting values, per natural-log unit of change
 FLOOR = 0.03          # fraction of the peak below which a curve is treated as flat (noise)
@@ -39,6 +39,15 @@ def relative_amplitude(m: dict) -> tuple[np.ndarray, np.ndarray]:
     return f, np.where(f > 0, amp, 0.0)
 
 
+def excited_to(f: np.ndarray, psd: np.ndarray) -> float:
+    """Where the shaking stopped: Klipper sweeps to 133 Hz unless told otherwise,
+    and what the file holds beyond that is only noise."""
+    for i in np.nonzero(f > 40.0)[0][:-3]:
+        if psd[i + 3] < psd[i] / 10.0 and np.median(psd[i + 3:i + 9]) < psd[i] / 10.0:
+            return float(f[i]) - 3.0
+    return float(f[-1])
+
+
 def _log_floor(a: np.ndarray) -> np.ndarray:
     return np.log(np.maximum(a, FLOOR * a.max()))
 
@@ -54,7 +63,9 @@ class Problem:
             if not m:
                 continue
             f, a = relative_amplitude(m)
-            sel = (f >= f_lo) & (f <= f_hi)
+            top = min(f_hi, excited_to(f, np.asarray(m["psd"], dtype=float)))
+            self.top = min(getattr(self, "top", f_hi), top)
+            sel = (f >= f_lo) & (f <= top)
             if sel.sum() < 10 or a[sel].max() <= 0:
                 continue
             # thin dense data: 0.5 Hz steps are plenty and keep every trial fast
@@ -160,7 +171,7 @@ def fit(rig, measured: dict, progress=lambda m: None, f_lo: float = 10.0, f_hi: 
                         "new": {k: float(new[k]) for k in keys},
                         "factor": float(np.exp(v)),
                         "at_limit": bool(v - np.log(lo) < 1e-3 or np.log(hi) - v < 1e-3)})
-    return {"axes": sorted(prob.axes), "range_hz": [f_lo, f_hi], "changes": changes,
+    return {"axes": sorted(prob.axes), "range_hz": [f_lo, round(prob.top)], "changes": changes,
             "undetermined": [{"name": k, "label": KNOBS[k][0]} for k in blind],
             "params": {k: float(new[k]) for c in changes for k in c["keys"]},
             "error": {"before": before, "after": rms(prob, x)}}

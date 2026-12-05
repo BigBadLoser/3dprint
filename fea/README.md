@@ -161,7 +161,7 @@ one can be overridden under "Model assumptions":
 | X beam | section read from the CAD | 6063-T5 aluminium, steel rail acting with it. For a 2020 this gives I = 0.748 cm⁴ and J = 0.095 cm⁴; vendors list 0.74 and 0.087. |
 | Gantry mass besides beam and rail | 300 g | a guess: XY joints, idlers, Y carriages |
 | Screw grip spread | 30° | pressure cone of bolted-joint design (VDI 2230); see below |
-| Damping | 3 % | a guess; sets peak heights only |
+| Damping | 10 % | what Klipper's own shaper tuning assumes; a real Voron 2.4 with 9 mm belts measured 11 to 14 %. Held motors and belts damp far more than the parts themselves. Sets peak heights only. |
 
 ### Screw joints
 

@@ -43,7 +43,7 @@ DEFAULT_PARAMS = {
     # where the accelerometer used for resonance tests sits; None: on the toolhead board
     "sensor_point": None,
     # response
-    "damping": 0.03,           # modal damping ratio
+    "damping": 0.1,            # modal damping ratio (what Klipper assumes; measured printers come out near it)
     "f_max": 300.0,            # Hz
 }
 

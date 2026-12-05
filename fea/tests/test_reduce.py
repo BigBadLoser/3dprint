@@ -65,10 +65,10 @@ def test_fingerprints():
 def test_printer_profile_fills_what_the_project_leaves_open():
     from tfea.pipeline import resolve_params
     profile = {"k_belt": 140.0, "damping": 0.05, "mesh_size": 1.0}
-    p = resolve_params({"params": {"k_belt": None, "damping": 0.03, "belt_width": 9.0}}, None, profile)
+    p = resolve_params({"params": {"k_belt": None, "damping": 0.1, "belt_width": 9.0}}, None, profile)
     assert p["k_belt"] == 140.0 and p["damping"] == 0.05      # empty, and still the default
     assert p["belt_width"] == 9.0 and p["mesh_size"] == 4.0   # the profile cannot touch the mesh
     p = resolve_params({"params": {"k_belt": 99.0, "damping": 0.02}}, None, profile)
     assert p["k_belt"] == 99.0 and p["damping"] == 0.02       # set in the project: stays
     # emptied in the project and no profile: back to the default
-    assert resolve_params({"params": {"damping": None}}, None, None)["damping"] == 0.03
+    assert resolve_params({"params": {"damping": None}}, None, None)["damping"] == 0.1
