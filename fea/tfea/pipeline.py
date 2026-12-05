@@ -151,8 +151,8 @@ def detect_features(parts: list[Part], setup: dict) -> dict:
             "sensor": find_sensor(parts, roles, setup["params"].get("sensor_point"))}
 
 
-_BOARD = re.compile(r"toolboard|tool ?head ?board|\bebb ?\d|\bsht-?\d|nitehawk|\bnh-|fly-?sht|\bpcb\b|\bboard\b")
-_TOOLBOARD = re.compile(r"toolboard|tool ?head ?board|\bebb ?\d|\bsht-?\d|nitehawk|\bnh-|fly-?sht")
+_BOARD = re.compile(r"toolboard|tool ?head ?board|\bebb\b|\bsht-?\d|nitehawk|\bnh-|fly-?sht|\bpcb\b|\bboard\b")
+_TOOLBOARD = re.compile(r"toolboard|tool ?head ?board|\bebb\b|\bsht-?\d|nitehawk|\bnh-|fly-?sht")
 _CHIP = re.compile(r"adxl|lis2dw|lis3dh|accelerometer")
 
 

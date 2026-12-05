@@ -80,3 +80,12 @@ def test_hardware_away_from_the_toolhead_is_frame():
     far.bbox = far.bbox + np.array([150.0, 0, 0])
     roles = auto_setup([block, near, far])["roles"]
     assert roles["1"]["role"] == "fastener" and roles["2"]["role"] == "ground"
+
+
+def test_printhead_named_after_its_hotend_is_printed():
+    sb = ["Stealthburner", "Stealthburner_Printhead_Rapido"]
+    assert role(sb, "SBRapido TH Front", (71, 27, 59), volume=40000)[0] == "mesh"
+    assert role(sb, "SBRapido TH Rear CW2", (58, 26, 60), volume=11100)[0] == "mesh"
+    assert role(["Stealthburner", "SB Face - KNOMI + Nozzle Cam"], "SB Face", (65, 32, 128), volume=39000)[0] == "mesh"
+    assert role(["Stealthburner"], "Rapido Hotend HF", (37, 23, 54), volume=11200) == ("rigid", "hotend")
+    assert role(["Stealthburner", "BIGTREETECH EBB SB2240 CAN V1.0"], "Board", (54, 1, 50), volume=4000) == ("mass", "electronics")

@@ -106,12 +106,13 @@ RULES: list[Rule] = [
          exclude=_NOT_THE_THING),
     Rule(r"hot ?end|heat ?sink|heater ?block|hot ?block|heat ?break|nozzle|\brevo\b|rapido|dragon|mosquito|volcano"
          r"|\bv6\b|chube|goliath|bambu ?hotend|\btz\b", "rigid", "hotend", density=3.6, group=True,
-         exclude=_NOT_THE_THING + r"|\bfan\b|pap\b|assembly\s*-"),
+         # printed printheads and shrouds are named after the hotend they take or the nozzle they show
+         exclude=_NOT_THE_THING + r"|\bfan\b|pap\b|assembly\s*-|print ?head|\bth\b|\bface\b|\bcam\b|front|rear"),
     Rule(r"5015", "mass", "fan", group=True, group_mass_g=27.0, scope="near"),
     Rule(r"4010|3010|2510|4020|axial fan|blower|\bfan\b", "mass", "fan", group=True, group_mass_g=12.0,
          scope="near", exclude=r"mount|duct|shroud"),
     Rule(r"pcb|kicad|toolboard|tool ?board|jst|adxl|asxl|sensor|\bleds?\b|connector|pinsocket|pinheader"
-         r"|ebb\d|sht-?\d|\bsmd\b|capacitor|resistor",
+         r"|\bebb\b|ebb\d|sht-?\d|\bsmd\b|capacitor|resistor",
          "mass", "electronics", density=2.0, exclude=r"mount|bracket|cover|faceplate|carriage"),
 ]
 
