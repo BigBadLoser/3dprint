@@ -10,10 +10,14 @@ DEFAULT_PARAMS = {
     "up": [0.0, 0.0, 1.0],     # direction away from the bed
     # joints
     "clamp_margin": 0.6,       # mm beyond the screw head radius that a screw clamps
+    # "soft": each screw joint gives a little (the screw stretches, the plastic it
+    # presses on squeezes and shears). "rigid": a screw welds what it passes through.
+    "joints": "soft",
+    "joint_patterns": 8,       # extra static solves that let joint stiffness be changed without a new analysis
+    "joint_stiffness": 1.0,    # multiplies every soft joint's stiffness; what a fit adjusts
     # How far a screw's preload holds the mating faces together around it, as the
-    # half-angle of a pressure cone. 0: only under the head (soft, the default,
-    # closer to printed parts on heat-set inserts). 30: ideal machined joint.
-    "clamp_cone_deg": 0.0,
+    # half-angle of a pressure cone (30 is the textbook value; 0: only under the head).
+    "clamp_cone_deg": 30.0,
     "contact_tol": 0.5,        # mm: how close a rigid part must be to count as seated
     "bond_tol": 1.0,           # mm: fallback bonding of parts no screw holds
     "mass_tol": 1.0,           # mm: non-structural mass sticks to nodes this close
@@ -45,10 +49,10 @@ DEFAULT_PARAMS = {
 # them never needs a new mesh or finite-element solve.
 FAST_PARAMS = {"k_rail_radial", "k_rail_lateral", "bearing_span", "belt_width", "k_belt", "k_belt_y",
                "belt_point", "gantry", "beam_span", "beam_position", "gantry_extra_mass_g",
-               "sensor_point", "damping", "f_max", "printed_E", "n_modes"}
+               "sensor_point", "damping", "f_max", "printed_E", "n_modes", "joint_stiffness"}
 # What a printer profile may carry from one project to the next.
 PROFILE_PARAMS = ("belt_width", "k_belt", "k_belt_y", "k_rail_radial", "k_rail_lateral", "beam_span",
-                  "gantry_extra_mass_g", "damping", "printed_E")
+                  "gantry_extra_mass_g", "damping", "printed_E", "joint_stiffness")
 BASE_EXTRA_MODES = 12    # clamped modes kept beyond the number of modes asked for
 
 
@@ -68,7 +72,7 @@ def _canon(v):
 def base_key(setup: dict) -> str:
     """Changes exactly when the slow part of the analysis has to be redone."""
     slow = {k: v for k, v in {**DEFAULT_PARAMS, **setup.get("params", {})}.items() if k not in FAST_PARAMS}
-    blob = json.dumps(_canon({"roles": setup.get("roles"), "params": slow, "v": 1}), sort_keys=True)
+    blob = json.dumps(_canon({"roles": setup.get("roles"), "params": slow, "v": 2}), sort_keys=True)
     return hashlib.sha1(blob.encode()).hexdigest()
 
 

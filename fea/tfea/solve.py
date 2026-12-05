@@ -23,12 +23,14 @@ class Layout:
     ref: list[int]              # per cluster
     rot: list[int]              # per cluster
     hold: list[tuple[int, int, float]]   # springs clamping the rail block: (node, dof 0..2, k)
+    joint_springs: list[tuple[int, int, np.ndarray, float, int]]   # (node a, node b, direction, k, joint)
     nozzle: int
     out_nodes: np.ndarray       # zero-based mesh nodes written to the .frd
 
 
 # Stiff enough that the rail block does not move, soft enough that the force and
 # moment it takes can still be read from its displacement.
+_SPRING_LEN = 10.0   # mm between the two nodes of a joint spring
 HOLD_K = 1.0e9       # N/mm
 HOLD_KR = 1.0e12     # N mm/rad
 
@@ -66,6 +68,25 @@ def write_deck(model: Model, path: str, n_modes: int, materials: dict = MATERIAL
     ci = model.carriage
     hold = [(ref[ci], d, HOLD_K) for d in range(3)] + [(rot[ci], d, HOLD_KR) for d in range(3)]
 
+    # Screw joints: springs spread over the pressed area. Each spring joins a node
+    # on one rigid patch to a node on the other, set apart along the spring's
+    # direction, so it reads exactly the relative movement at the interface.
+    joint_springs = []
+    for ji, j in enumerate(model.joints):
+        t1 = np.cross(j.axis, [1.0, 0.0, 0.0] if abs(j.axis[0]) < 0.9 else [0.0, 1.0, 0.0])
+        t1 /= np.linalg.norm(t1)
+        t2 = np.cross(j.axis, t1)
+        re = j.radius / np.sqrt(2)      # four points at this radius tilt and twist like a full disc
+        todo = [(j.point, j.axis, j.k_bolt)]
+        for off in (re * t1, -re * t1, re * t2, -re * t2):
+            todo += [(j.point + off, j.axis, j.k_contact / 4), (j.point + off, t1, j.k_shear / 4),
+                     (j.point + off, t2, j.k_shear / 4)]
+        for x, d, kk in todo:
+            na, nb = add(x), add(x + _SPRING_LEN * d)
+            cl_sets[j.a].append(na)
+            cl_sets[j.b].append(nb)
+            joint_springs.append((na, nb, d, kk, ji))
+
     allnodes = np.vstack([nodes] + [e[None, :] for e in extra]) if extra else nodes
     lines.append("*NODE, NSET=NALL")
     lines += [f"{i + 1},{x:.6f},{y:.6f},{z:.6f}" for i, (x, y, z) in enumerate(allnodes)]
@@ -98,6 +119,11 @@ def write_deck(model: Model, path: str, n_modes: int, materials: dict = MATERIAL
         lines += [f"*ELEMENT, TYPE=SPRING1, ELSET=HS{k}", f"{eid},{nid}",
                   f"*SPRING, ELSET=HS{k}", f"{d + 1}", f"{kk:.6e}"]
 
+    for k, (na, nb, _, kk, _) in enumerate(joint_springs):
+        eid += 1
+        lines += [f"*ELEMENT, TYPE=SPRINGA, ELSET=JS{k}", f"{eid},{na},{nb}",
+                  f"*SPRING, ELSET=JS{k}", "", f"{kk:.6e}"]
+
     def nset(name, ids):
         lines.append(f"*NSET, NSET={name}")
         ids = list(ids)
@@ -110,7 +136,7 @@ def write_deck(model: Model, path: str, n_modes: int, materials: dict = MATERIAL
 
     out = np.unique(np.concatenate([b.surf_tris.ravel() for _, b in live_bodies]))
     nset("NOUT", (out + 1).tolist())
-    nset("NPROBE", ref + rot + [nozzle])
+    nset("NPROBE", ref + rot + [nozzle] + [n for sp in joint_springs for n in sp[:2]])
 
     lines += ["*STEP", "*FREQUENCY", f"{n_modes}",
               "*NODE FILE, NSET=NOUT", "U", "*NODE PRINT, NSET=NPROBE", "U"]
@@ -119,7 +145,7 @@ def write_deck(model: Model, path: str, n_modes: int, materials: dict = MATERIAL
     lines.append("*END STEP")
     with open(path, "w") as f:
         f.write("\n".join(lines) + "\n")
-    return Layout(n_mesh, ref, rot, hold, nozzle, out)
+    return Layout(n_mesh, ref, rot, hold, joint_springs, nozzle, out)
 
 
 def run_ccx(workdir: str, job: str = "model", threads: int | None = None, progress=lambda m: None):
@@ -138,6 +164,51 @@ def run_ccx(workdir: str, job: str = "model", threads: int | None = None, progre
         with open(os.path.join(workdir, "ccx.log")) as log:
             tail = "".join(log.readlines()[-25:])
         raise RuntimeError(f"CalculiX failed:\n{tail}")
+
+
+def run_static_cases(workdir: str, cases: list[list[tuple[int, np.ndarray]]], job: str = "model",
+                     progress=lambda m: None) -> list[str]:
+    """Static solves of the same model, one per load case, side by side.
+
+    A case is a list of (node id, force vector). Returns the job name of each
+    case; its .dat and .frd hold the same output as a mode of the main solve.
+    CalculiX factorises again for every step, so separate processes on separate
+    cores are the quick way to do several.
+    """
+    exe = shutil.which("ccx") or shutil.which("ccx_2.21") or shutil.which("ccx_static")
+    with open(os.path.join(workdir, job + ".inp")) as f:
+        deck = f.read()
+    deck = deck[:deck.index("*STEP")]
+    names = []
+    for ci, case in enumerate(cases):
+        lines = ["*STEP", "*STATIC", "*CLOAD"]
+        for nid, force in case:
+            lines += [f"{nid},{d + 1},{force[d]:.9e}" for d in range(3) if force[d] != 0.0]
+        lines += ["*NODE FILE, NSET=NOUT", "U", "*NODE PRINT, NSET=NPROBE", "U", "*END STEP"]
+        names.append(f"{job}_s{ci}")
+        with open(os.path.join(workdir, names[-1] + ".inp"), "w") as f:
+            f.write(deck + "\n".join(lines) + "\n")
+    env = dict(os.environ, OMP_NUM_THREADS="1", CCX_NPROC_STIFFNESS="1", CCX_NPROC_EQUATION_SOLVER="1")
+    width = max(1, min(len(names), (os.cpu_count() or 2) - 1))
+    todo, live = list(names), []
+    while todo or live:
+        while todo and len(live) < width:
+            name = todo.pop(0)
+            log = open(os.path.join(workdir, name + ".log"), "w")
+            live.append((name, log, subprocess.Popen([exe, "-i", name], cwd=workdir, stdout=log,
+                                                     stderr=subprocess.STDOUT, env=env)))
+        name, log, proc = live.pop(0)
+        code = proc.wait()
+        log.close()
+        progress(f"joint flexing shapes: {len(names) - len(todo) - len(live)} of {len(names)}")
+        if code != 0 or not os.path.exists(os.path.join(workdir, name + ".frd")):
+            for _, lg, pr in live:
+                pr.kill()
+                lg.close()
+            raise RuntimeError(f"CalculiX failed on a static load case (see {name}.log)")
+    for name in names:
+        os.remove(os.path.join(workdir, name + ".inp"))
+    return names
 
 
 _FLOAT = r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?"

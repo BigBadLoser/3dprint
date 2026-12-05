@@ -91,6 +91,13 @@ class Base:
     phi_nozzle: np.ndarray  # (n, 3)
     efrac: np.ndarray      # (n, bodies) share of each clamped mode's strain energy per body
     printed: np.ndarray    # (bodies,) bool: body is a printed part
+    # screw joints: stretch of every joint spring in every clamped mode, times sqrt(stiffness)
+    joint_S: np.ndarray = field(default_factory=lambda: np.zeros((0, 0)))    # (n, springs)
+    joint_of: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))  # spring -> joint
+    # The last `n_static` rows of everything above are not modes but static shapes:
+    # how the toolhead gives when its joints are loaded. They carry no mass, and
+    # `lam` holds their stiffness.
+    n_static: int = 0
 
     @property
     def n(self) -> int:
@@ -143,6 +150,7 @@ class Reduced:
     gamma: np.ndarray          # (modes, 3) participation factor per shake direction
     energy: list[dict]         # per mode: spring name -> strain energy
     body_energy: np.ndarray    # (modes, bodies)
+    joint_energy: np.ndarray   # (modes, joints)
     n_free: int = 0            # modes thrown away because nothing holds them
     center: np.ndarray = field(default_factory=lambda: np.zeros(3))
 
@@ -153,11 +161,13 @@ class Reduced:
 
 
 def solve(base: Base, springs: list[Spring], gantry=None, printed_scale: float = 1.0,
-          n_modes: int | None = None) -> Reduced:
+          n_modes: int | None = None, joint_scale: float = 1.0) -> Reduced:
     """Modes of the toolhead on the given supports.
 
-    `printed_scale` multiplies the stiffness of the printed parts. That is exact
-    when all the flexing is in printed parts and a first-order estimate otherwise.
+    `printed_scale` multiplies the stiffness of the printed parts: each clamped
+    mode stiffens by its share of flexing in printed parts (a first-order
+    estimate). `joint_scale` multiplies the stiffness of the screw joints: their
+    stiffness is carried in full, so the clamped modes can re-mix as they change.
     """
     n = base.n
     ng = 6 if gantry is not None else 0
@@ -167,14 +177,16 @@ def solve(base: Base, springs: list[Spring], gantry=None, printed_scale: float =
     M[:6, :6] = base.Mrr
     M[6 + ng:, :6] = base.L
     M[:6, 6 + ng:] = base.L.T
-    M[6 + ng:, 6 + ng:] = np.eye(n)
+    M[6 + ng:, 6 + ng:] = np.diag((np.arange(n) < n - base.n_static).astype(float))
     if gantry is not None:
         M[6:9, 6:9] = np.eye(3) * gantry.mass * 1e-6
     body_scale = np.where(base.printed, printed_scale, 1.0)
     share = base.efrac * body_scale                       # (n, bodies)
-    scale = share.sum(1) + (1.0 - base.efrac.sum(1))      # anything unaccounted for keeps its stiffness
-    lam = base.lam * scale
+    lam = base.lam * (1.0 + (base.efrac * (body_scale - 1.0)).sum(1))
     K[6 + ng:, 6 + ng:] = np.diag(lam)
+    has_joints = base.joint_S.size > 0
+    if has_joints and joint_scale != 1.0:
+        K[6 + ng:, 6 + ng:] += (joint_scale - 1.0) * (base.joint_S @ base.joint_S.T)
 
     centers = {"carriage": (0, base.center)}
     if gantry is not None:
@@ -228,8 +240,10 @@ def solve(base: Base, springs: list[Spring], gantry=None, printed_scale: float =
             if s.name != "hold":
                 e[s.name] = e.get(s.name, 0.0) + 0.5 * s.k * float(b @ V[:, j]) ** 2
         energy.append(e)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        per = np.where(scale[:, None] > 0, share / scale[:, None], 0.0)
-    body_energy = (0.5 * eta ** 2 * lam) @ per
+    body_energy = 0.5 * (eta ** 2 * base.lam) @ share
+    n_joints = int(base.joint_of.max()) + 1 if has_joints else 0
+    joint_energy = np.zeros((len(freqs), n_joints))
+    if has_joints:
+        np.add.at(joint_energy.T, base.joint_of, (0.5 * joint_scale * (eta @ base.joint_S) ** 2).T)
     return Reduced(freqs, V[:6].T, V[6:12].T if gantry is not None else None, eta, gamma,
-                   energy, body_energy, n_free, base.center)
+                   energy, body_energy, joint_energy, n_free, base.center)

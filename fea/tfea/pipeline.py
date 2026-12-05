@@ -17,7 +17,7 @@ from .gantry import belt_stiffness, gantry_from, gantry_section, pick_rail, rail
 from .reduce import Base, mass_cloud, rigid_mass, solve as solve_reduced, support_springs
 from .shaper import recommend
 from .model import G_TO_T, build_model
-from .solve import parse_dat, parse_frd_modes, run_ccx, write_deck
+from .solve import parse_dat, parse_frd_modes, run_ccx, run_static_cases, write_deck
 
 DETACHED_GAP = 2.0   # mm
 
@@ -264,15 +264,70 @@ def solve_base(parts: list[Part], setup: dict, workdir: str, cache_dir: str | No
             continue
         for nid, d, kk in layout.hold:
             L[k, d + (3 if nid == layout.rot[ci] else 0)] = kk * probes[k][nid][d] / lam[k]
+    phi_nozzle = np.array([probes[k][layout.nozzle] for k in range(n)])
+    ref = np.array([[probes[k][r] for r in layout.ref] for k in range(n)])
+    rot = np.array([[probes[k][r] for r in layout.rot] for k in range(n)])
     center = model.clusters[ci].com.copy()
     pts, ms = mass_cloud(model)
     Mrr = rigid_mass(pts, ms, center)
 
     efrac = np.zeros((n, len(live)))
     for k in range(min(n, len(energy))):
-        e = np.array([energy[k].get(f"B{bi}", 0.0) for bi in live])
-        if e.sum() > 0:
-            efrac[k] = e / e.sum()
+        if lam[k] > 0:       # modes have unit modal mass: their strain energy totals lam / 2
+            efrac[k] = np.array([energy[k].get(f"B{bi}", 0.0) for bi in live]) / (0.5 * lam[k])
+    # screw joints: how much each spring stretches in each clamped mode
+    js = layout.joint_springs
+    joint_S = np.zeros((n, len(js)))
+    for k in range(n):
+        for i, (na, nb, d, kk, _) in enumerate(js):
+            joint_S[k, i] = np.sqrt(kk) * float((np.array(probes[k][nb]) - np.array(probes[k][na])) @ d)
+
+    # Softer or stiffer joints change how the toolhead deforms right at the
+    # joints, which a handful of modes cannot describe. Add the missing shapes:
+    # for each of the lowest modes, the static response to the forces its joints
+    # carry, less what the modes already describe (residual flexibility).
+    n_static = 0
+    pick = [k for k in range(n) if freqs[k] >= 1.0][:int(params.get("joint_patterns") or 0)]
+    if js and pick:
+        progress(f"solving {len(pick)} joint flexing shapes")
+        cases = []
+        for k in pick:
+            case = []
+            for i, (na, nb, d, kk, _) in enumerate(js):
+                force = np.sqrt(kk) * joint_S[k, i] * d
+                case += [(nb, force), (na, -force)]
+            cases.append(case)
+        names = run_static_cases(workdir, cases, progress=progress)
+        live_modes = freqs >= 1.0
+        inv = np.where(live_modes, 1.0 / np.where(live_modes, lam, 1.0), 0.0)
+        A = joint_S @ joint_S.T                                   # joint stiffness seen by the modes
+        coef = (A[:, pick] * inv[:, None]).T                      # (patterns, n): the part modes describe
+        st_pr, st_shapes = [], []
+        for name in names:
+            _, _, pr, _ = parse_dat(os.path.join(workdir, name + ".dat"), len(live))
+            st_pr.append(pr[0])
+            st_shapes.append(parse_frd_modes(os.path.join(workdir, name + ".frd"), layout.out_nodes + 1)[0])
+            for ext in (".dat", ".frd", ".sta", ".cvg", ".12d", ".log"):
+                if os.path.exists(os.path.join(workdir, name + ext)):
+                    os.remove(os.path.join(workdir, name + ext))
+        W = np.array([[np.sqrt(kk) * float((np.array(pr[nb]) - np.array(pr[na])) @ d) for na, nb, d, kk, _ in js]
+                      for pr in st_pr])
+        T = W - coef @ joint_S                                    # joint stretch of each residual shape
+        Kxx = T @ joint_S[pick].T                                 # their stiffness
+        Kxx = (Kxx + Kxx.T) / 2
+        w, U = np.linalg.eigh(Kxx)
+        good = w > 1e-9 * w.max()
+        U, w = U[:, good], w[good]                                # independent shapes only
+        n_static = int(good.sum())
+        res_of = lambda stat, modal: np.tensordot(U.T, np.array(stat) - np.tensordot(coef, modal, axes=1), axes=1)
+        shapes = np.concatenate([shapes, res_of(st_shapes, shapes)])
+        phi_nozzle = np.concatenate([phi_nozzle, res_of([pr[layout.nozzle] for pr in st_pr], phi_nozzle)])
+        ref = np.concatenate([ref, res_of([[pr[r] for r in layout.ref] for pr in st_pr], ref)])
+        rot = np.concatenate([rot, res_of([[pr[r] for r in layout.rot] for pr in st_pr], rot)])
+        joint_S = np.concatenate([joint_S, U.T @ T])
+        lam = np.concatenate([lam, w])
+        L = np.concatenate([L, np.zeros((n_static, 6))])
+        efrac = np.concatenate([efrac, np.zeros((n_static, len(live)))])
     printed = np.array([model.bodies[bi].material == "printed" for bi in live])
 
     # instances of the same part share a name: number them so each keeps its own entry
@@ -291,10 +346,8 @@ def solve_base(parts: list[Part], setup: dict, workdir: str, cache_dir: str | No
         tri_body.append(np.full(len(t), bi, dtype=np.int32))
     np.savez_compressed(
         os.path.join(workdir, "base.npz"), lam=lam, L=L, Mrr=Mrr, center=center,
-        phi_nozzle=np.array([probes[k][layout.nozzle] for k in range(n)]),
-        efrac=efrac, printed=printed,
-        ref=np.array([[probes[k][r] for r in layout.ref] for k in range(n)]),
-        rot=np.array([[probes[k][r] for r in layout.rot] for k in range(n)]),
+        phi_nozzle=phi_nozzle, efrac=efrac, printed=printed, ref=ref, rot=rot, n_static=n_static,
+        joint_S=joint_S, joint_of=np.array([sp[4] for sp in js], dtype=np.int64),
         nodes=model.nodes[layout.out_nodes].astype(np.float32),
         tris=np.vstack(tris).astype(np.int32), tri_body=np.concatenate(tri_body),
         shapes=shapes.astype(np.float32))
@@ -317,6 +370,8 @@ def solve_base(parts: list[Part], setup: dict, workdir: str, cache_dir: str | No
                    for c in model.clusters],
         "clusters": [{"name": c.name, "kind": c.kind, "part_ids": c.part_ids, "center": c.com.tolist()}
                      for c in model.clusters],
+        "screw_joints": [{"name": j.name, "radius": j.radius, "k_contact": j.k_contact, "k_shear": j.k_shear,
+                          "k_bolt": j.k_bolt, "point": j.point.tolist()} for j in model.joints],
         "nozzle": model.nozzle.tolist(),
         "clamped_hz": freqs.tolist(),
         "warnings": model.warnings,
@@ -334,7 +389,8 @@ def load_base(workdir: str):
             meta = json.load(fh)
     except (OSError, ValueError):
         return None
-    base = Base(z["lam"], z["L"], z["Mrr"], z["center"], z["phi_nozzle"], z["efrac"], z["printed"])
+    base = Base(z["lam"], z["L"], z["Mrr"], z["center"], z["phi_nozzle"], z["efrac"], z["printed"],
+                z["joint_S"], z["joint_of"], int(z["n_static"]))
     return base, z, meta
 
 
@@ -390,7 +446,8 @@ class Rig:
         """(Reduced, Gantry) for fully worked-out assumptions."""
         gantry = gantry_from(self.section, params)
         red = solve_reduced(self.base, support_springs(self.frame, params, gantry), gantry,
-                            float(params["printed_E"]) / self.meta["E_printed"], n_modes)
+                            float(params["printed_E"]) / self.meta["E_printed"], n_modes,
+                            float(params.get("joint_stiffness") or 1.0))
         return red, gantry
 
     def response_axis(self, red, f: np.ndarray, damping: float, axis: str, where: str = "sensor") -> np.ndarray:
@@ -448,6 +505,9 @@ def resolve(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
     for k in range(n):
         split = dict(red.energy[k])
         split.update({labels[i]: float(e) for i, e in enumerate(red.body_energy[k])})
+        for i, e in enumerate(red.joint_energy[k]):       # several screws can hold the same two parts
+            name = "screws: " + meta["screw_joints"][i]["name"]
+            split[name] = split.get(name, 0.0) + float(e)
         total = 0.5 * omega2[k]       # unit modal mass
         split = {name: v / total for name, v in sorted(split.items(), key=lambda kv: -kv[1])
                  if v / total >= 0.01}
@@ -461,7 +521,8 @@ def resolve(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
                            "third": float(noz @ frame.lateral)},
             "participation": red.gamma[k].tolist(),
             "energy": split,
-            "energy_check": float(sum(red.energy[k].values()) + red.body_energy[k].sum()) / total,
+            "energy_check": float(sum(red.energy[k].values()) + red.body_energy[k].sum()
+                                  + red.joint_energy[k].sum()) / total,
         })
 
     f = np.linspace(1.0, params["f_max"], 600)

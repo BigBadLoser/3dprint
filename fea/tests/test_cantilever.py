@@ -117,8 +117,8 @@ def test_belt_and_gantry_modes_of_a_stiff_lump(tmp_path):
     assert got["k_belt_y"] == pytest.approx(0.6, rel=0.03)
     assert got["damping"] == pytest.approx(1.5, rel=0.05)
     assert out["error"]["after"] < 0.1 * out["error"]["before"]
-    # nothing flexes and the rail is rigid here: the measurement says nothing about either
-    assert {u["name"] for u in out["undetermined"]} == {"k_rail", "printed_E"}
+    # nothing flexes, the rail is rigid and there are no screws: the measurement says nothing about those
+    assert {u["name"] for u in out["undetermined"]} == {"k_rail", "printed_E", "joint_stiffness"}
 
 
 def test_voxel_fallback_volume():

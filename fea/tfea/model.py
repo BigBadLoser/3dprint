@@ -39,12 +39,29 @@ class Body:
 class Cluster:
     """A set of nodes constrained to move as one rigid body."""
     name: str
-    kind: str                           # carriage | rigid | bolt | bond
+    kind: str                           # carriage | rigid | bolt | bond | patch
     nodes: np.ndarray                   # global mesh node indices
     part_ids: list[int]
     point_masses: list[tuple[np.ndarray, float]] = field(default_factory=list)  # (xyz, tonne)
     com: np.ndarray | None = None
     mass: float = 0.0
+
+
+@dataclass
+class Joint:
+    """One interface a screw presses together: springs between two rigid clusters."""
+    a: int                     # cluster indices
+    b: int
+    point: np.ndarray          # on the screw axis, at the interface
+    axis: np.ndarray
+    radius: float              # mm: how far out the faces are pressed together
+    k_contact: float           # N/mm: the clamped plastic, squeezed along the screw
+    k_shear: float             # N/mm: the same plastic, sheared
+    k_bolt: float              # N/mm: the screw stretching
+    name: str
+
+
+STEEL_E = 193000.0     # MPa, A2 stainless
 
 
 @dataclass
@@ -60,6 +77,36 @@ class Model:
     total_mass: float                                # tonne
     dropped: set[int] = field(default_factory=set)   # bodies left out (not connected)
     carriage: int = 0                                # cluster index of the rail block
+    joints: list[Joint] = field(default_factory=list)
+
+
+def _pm_items(members: list[int], n_g: int) -> list[int]:
+    """Which member each of a cluster's point masses came from (6 per rigid group, 1 per screw)."""
+    out = []
+    for i in members:
+        out += [i] * (6 if i < n_g else 1)
+    return out
+
+
+def _joint(f, a: int, b: int, t: float, params: dict, reach: list[float], halves, name: str) -> Joint:
+    """Springs for one interface of a screw joint.
+
+    The joint is as stiff as the two parts glued together over the area the
+    screw presses on, plus the screw itself in tension. That area starts as the
+    footprint of the head and widens at 30 degrees with depth (the pressure cone
+    of bolted-joint design, VDI 2230), but no further than the faces really
+    touch. `halves` are (modulus, length) of the plastic either side.
+    """
+    r0 = f.head_radius + params["clamp_margin"]
+    depth = max(0.0, min(t - f.diameter, f.length - t))
+    cone = r0 + np.tan(np.radians(params["clamp_cone_deg"])) * depth
+    r = min(cone, max(r0, float(np.percentile(reach, 90)))) if reach else r0
+    area = np.pi * (r * r - (f.diameter / 2) ** 2)
+    flex = sum(max(length, 0.5) / (E * area) for E, length in halves)
+    k_contact = 1.0 / flex
+    grip = max(f.length - f.diameter, f.diameter)                   # between head and thread
+    k_bolt = STEEL_E * np.pi / 4 * (0.84 * f.diameter) ** 2 / grip    # tensile stress area
+    return Joint(a, b, f.head + t * f.axis, f.axis, r, k_contact, k_contact / 2.7, k_bolt, name)
 
 
 def _solids(shape):
@@ -251,6 +298,8 @@ def build_model(parts: list[Part], roles: dict[int, Role], fasteners: list[Faste
     progress("finding what each screw clamps")
     face_tol = 0.4 * params["mesh_size"]   # nodes on two touching faces are this close
     clamp_nodes: list[np.ndarray] = []
+    soft = params.get("joints", "soft") != "rigid"
+    face_reach: dict[tuple[int, int, int], list[float]] = {}
     for fi, f in enumerate(fasteners):
         radius = f.head_radius + params["clamp_margin"]
         mid = (f.head + f.tip) / 2
@@ -273,7 +322,13 @@ def build_model(parts: list[Part], roles: dict[int, Role], fasteners: list[Faste
             for j, near in zip(ring, tree.query_ball_point(nodes[cand[ring]], face_tol)):
                 other = body_of[near]
                 facing[j] = bool(np.any((other != body_of[cand[j]]) & np.isin(other, stack)))
-            cand = cand[core | facing]
+            # how far out each pair of clamped parts really faces each other
+            for j in np.nonzero(facing)[0]:
+                near = tree.query_ball_point(nodes[cand[j]], face_tol)
+                for ob in set(body_of[near].tolist()) - {int(body_of[cand[j]])}:
+                    key = (fi, min(int(body_of[cand[j]]), ob), max(int(body_of[cand[j]]), ob))
+                    face_reach.setdefault(key, []).append(float(rad[j]))
+            cand = cand[core] if soft else cand[core | facing]
         clamp_nodes.append(cand)
         fp = by_id[f.part_id]
         touching = []
@@ -329,6 +384,7 @@ def build_model(parts: list[Part], roles: dict[int, Role], fasteners: list[Faste
     owner_root = np.array([uf.find(int(o)) if o >= 0 else -1 for o in owner])
 
     clusters: list[Cluster] = []
+    members_of: list[list[int]] = []
     for root, members in root_items.items():
         cl_nodes = np.nonzero(owner_root == root)[0]
         pids, pms, kind, name = [], [], "bolt", ""
@@ -369,6 +425,7 @@ def build_model(parts: list[Part], roles: dict[int, Role], fasteners: list[Faste
         if not name:
             name = by_id[pids[0]].name
         clusters.append(Cluster(name, kind, cl_nodes, pids, pms))
+        members_of.append(members)
 
     # ---- make sure every body is held -----------------------------------
     carriage = [i for i, c in enumerate(clusters) if c.kind == "carriage"]
@@ -429,6 +486,63 @@ def build_model(parts: list[Part], roles: dict[int, Role], fasteners: list[Faste
                 warnings.append(f"{bodies[bi].name}: not connected to anything, left out "
                                 f"({bodies[bi].mass / G_TO_T:.1f} g)")
             break
+    # ---- screws as springs ---------------------------------------------------
+    # Up to here every screw welds what it passes through into one rigid lump.
+    # A real joint gives a little: split each lump into one rigid patch per part
+    # and join the patches with springs (see _joint).
+    joints: list[Joint] = []
+    if soft:
+        materials = materials_for(params)
+        split: list[Cluster] = []
+        for c, members in zip(clusters, members_of + [[]] * (len(clusters) - len(members_of))):
+            fast = [i - n_g for i in members if i >= n_g]
+            if c.kind == "bond" or not fast:
+                split.append(c)
+                continue
+            own = owner[c.nodes]
+            hub = None
+            if c.kind != "bolt":
+                hub = len(split)
+                screws = {fasteners[fi].part_id for fi in fast}
+                split.append(Cluster(c.name, c.kind, c.nodes[own < n_g], [pid for pid in c.part_ids if pid not in screws],
+                                     [pm for pm, i in zip(c.point_masses, _pm_items(members, n_g)) if i < n_g]))
+            for fi in fast:
+                f = fasteners[fi]
+                mine = c.nodes[own == n_g + fi]
+                mine = mine[~np.isin(body_of[mine], list(dropped))]
+                t_all = (nodes[mine] - f.head) @ f.axis
+                patches = []
+                for bi in np.unique(body_of[mine]):
+                    sel = body_of[mine] == bi
+                    pn, t = mine[sel], t_all[sel]
+                    if len(pn) < 3 or np.linalg.svd(nodes[pn] - nodes[pn].mean(axis=0), compute_uv=False)[1] < 0.3:
+                        continue
+                    patches.append((float(t.mean()), float(t.min()), float(t.max()), int(bi), len(split)))
+                    split.append(Cluster(f"{by_id[f.part_id].name} in {bodies[bi].name}", "patch", pn, []))
+                patches.sort()
+                screw = (by_id[f.part_id].com, mass_t(f.part_id))
+                if patches:
+                    split[patches[-1][4]].point_masses.append(screw)
+                    split[patches[-1][4]].part_ids.append(f.part_id)
+                elif hub is not None:
+                    split[hub].point_masses.append(screw)
+                    split[hub].part_ids.append(f.part_id)
+                else:
+                    to_smear.append(f.part_id)
+                for (ma, lo_a, hi_a, ba, ca), (mb, lo_b, hi_b, bb, cb) in zip(patches, patches[1:]):
+                    reach = face_reach.get((fi, min(ba, bb), max(ba, bb)), [])
+                    joints.append(_joint(f, ca, cb, (hi_a + lo_b) / 2, params, reach,
+                                         [(materials[bodies[ba].material][0], (hi_a - lo_a) / 2),
+                                          (materials[bodies[bb].material][0], (hi_b - lo_b) / 2)],
+                                         f"{bodies[ba].name} to {bodies[bb].name}"))
+                if hub is not None and patches:
+                    ma, lo_a, hi_a, ba, ca = patches[-1]
+                    joints.append(_joint(f, ca, hub, hi_a, params, [],
+                                         [(materials[bodies[ba].material][0], (hi_a - lo_a) / 2)],
+                                         f"{bodies[ba].name} to {c.name}"))
+        clusters = split
+        carriage = [i for i, c in enumerate(clusters) if c.kind == "carriage"]
+
     # ---- smeared masses ----------------------------------------------------
     progress("placing non-structural masses")
     live = ~np.isin(body_of, list(dropped))
@@ -473,4 +587,4 @@ def build_model(parts: list[Part], roles: dict[int, Role], fasteners: list[Faste
     total = (sum(b.mass for bi, b in enumerate(bodies) if bi not in dropped)
              + sum(c.mass for c in clusters) + sum(len(n) * m for _, n, m in smeared))
     return Model(nodes, bodies, clusters, smeared, nozzle, nozzle_cluster,
-                 nozzle_node, warnings, total, dropped, carriage=carriage[0])
+                 nozzle_node, warnings, total, dropped, carriage=carriage[0], joints=joints)
