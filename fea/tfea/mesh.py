@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 
@@ -285,15 +288,17 @@ def _start_gmsh(threads: int) -> None:
     gmsh.option.setNumber("General.NumThreads", threads or os.cpu_count() or 1)
 
 
-def mesh_repaired(brep: str, size: float, threads: int = 0):
+def mesh_repaired(brep: str, size: float, threads: int = 0, go=lambda: True):
     """Mesh a solid whose CAD faces overlap: skin first, clean it, then fill.
 
     Tried at finer and finer settings, because a coarse skin over thin
-    features can cut through itself.
+    features can cut through itself. `go` says whether to make each attempt.
     """
     err = None
     for sz, mn, curv in ((size, size / 5, 6), (size, size / 5, 12), (size * 0.75, size / 8, 8),
                          (size * 0.75, size / 10, 16)):
+        if not go():
+            continue
         _start_gmsh(threads)
         try:
             xyz, tris = _surface_mesh(brep, sz, mn, curv)
@@ -310,6 +315,8 @@ def mesh_repaired(brep: str, size: float, threads: int = 0):
                 err = err or RuntimeError("the surface does not close")
                 continue
             for algo3d in (10, 1):
+                if not go():
+                    continue
                 _start_gmsh(threads)
                 try:
                     return _fill(pts, skin, sz, mn, algo3d)
@@ -320,31 +327,75 @@ def mesh_repaired(brep: str, size: float, threads: int = 0):
     raise RuntimeError(f"meshing failed: {err}")
 
 
+def _mesh_file(brep: str, size: float, min_size: float, threads: int, go=lambda: True):
+    # HXT is fast but gives up when the surface mesh self-intersects, which
+    # happens when thin features are meshed coarsely: retry finer.
+    for algo3d, sz, mn, curv in ((10, size, min_size, 4), (10, size, size / 5, 6),
+                                 (1, size, size / 5, 6), (1, size * 0.75, size / 8, 8)):
+        if not go():
+            continue
+        _start_gmsh(threads)
+        try:
+            return _generate(brep, sz, mn, algo3d, curv)
+        except Exception:   # gmsh raises bare Exception
+            pass
+        finally:
+            gmsh.finalize()
+    # usually sliver faces in the CAD: repair the skin instead of the solid
+    return mesh_repaired(brep, size, threads, go)
+
+
 def mesh_shape(shape: TopoDS_Shape, size: float = 4.0, min_size: float | None = None,
                threads: int = 0) -> Mesh:
-    """Mesh one solid with second-order tets. `size` is the target edge length in mm."""
+    """Mesh one solid with second-order tets. `size` is the target edge length in mm.
+
+    The mesher runs in a process of its own: on bad geometry gmsh can crash
+    outright, and that must cost one attempt, not the whole analysis.
+    """
     min_size = min_size if min_size is not None else size / 3.0
-    fd, brep = tempfile.mkstemp(suffix=".brep")
-    os.close(fd)
+    tmp = tempfile.mkdtemp()
+    brep, out, mark = (os.path.join(tmp, n) for n in ("in.brep", "out.npz", "attempt"))
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                                      env.get("PYTHONPATH")]))
     try:
         BRepTools.Write_s(shape, brep)
-        err = None
-        # HXT is fast but gives up when the surface mesh self-intersects, which
-        # happens when thin features are meshed coarsely: retry finer.
-        for algo3d, sz, mn, curv in ((10, size, min_size, 4), (10, size, size / 5, 6),
-                                     (1, size, size / 5, 6), (1, size * 0.75, size / 8, 8)):
-            _start_gmsh(threads)
-            try:
-                coords, tets, tris = _generate(brep, sz, mn, algo3d, curv)
+        done = 0                      # attempts already made, the last of which crashed
+        for _ in range(30):
+            code = subprocess.run([sys.executable, "-m", "tfea.mesh", brep, out, mark, repr(size), repr(min_size),
+                                   str(threads), str(done)], env=env, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL).returncode
+            if code == 0:
+                d = np.load(out)
+                coords, tets, tris = d["coords"], d["tets"], d["tris"]
                 break
-            except Exception as e:   # gmsh raises bare Exception
-                err = e
-            finally:
-                gmsh.finalize()
+            if code == 3:
+                raise RuntimeError("meshing failed")
+            with open(mark) as f:     # crashed: carry on after the attempt that did it
+                done = int(f.read())
         else:
-            # usually sliver faces in the CAD: repair the skin instead of the solid
-            coords, tets, tris = mesh_repaired(brep, size, threads)
+            raise RuntimeError("meshing failed")
     finally:
-        os.unlink(brep)
+        shutil.rmtree(tmp, ignore_errors=True)
     tets = _drop_slivers(coords, tets)
     return Mesh(*_compact(coords, tets, tris))
+
+
+if __name__ == "__main__":
+    _brep, _out, _mark, _size, _min, _threads, _done = sys.argv[1:8]
+    _n = 0
+
+    def _go() -> bool:
+        global _n
+        _n += 1
+        if _n <= int(_done):
+            return False
+        with open(_mark, "w") as _f:
+            _f.write(str(_n))
+        return True
+
+    try:
+        _c, _t, _s = _mesh_file(_brep, float(_size), float(_min), int(_threads), _go)
+    except RuntimeError:
+        sys.exit(3)
+    np.savez(_out, coords=_c, tets=_t, tris=_s)
