@@ -1,6 +1,7 @@
 """Write the CalculiX input deck, run the modal analysis and read the results back."""
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -157,6 +158,12 @@ def run_ccx(workdir: str, job: str = "model", threads: int | None = None, progre
     # slightly different eigenvalues from run to run and occasionally badly wrong mode
     # shapes. Assembly and stress recovery are fine in parallel; the solver runs serial.
     env = dict(os.environ, OMP_NUM_THREADS=n, CCX_NPROC_STIFFNESS=n, CCX_NPROC_EQUATION_SOLVER="1")
+    # the same deck, already solved (a run that failed later on): keep that solve
+    stamp, deck = os.path.join(workdir, job + ".solved"), os.path.join(workdir, job + ".inp")
+    with open(deck, "rb") as f:
+        digest = hashlib.sha1(f.read()).hexdigest()
+    if os.path.exists(stamp) and open(stamp).read() == digest and os.path.exists(os.path.join(workdir, job + ".frd")):
+        return
     progress("solving (CalculiX)")
     with open(os.path.join(workdir, "ccx.log"), "w") as log:
         proc = subprocess.run([exe, "-i", job], cwd=workdir, stdout=log, stderr=subprocess.STDOUT, env=env)
@@ -164,6 +171,21 @@ def run_ccx(workdir: str, job: str = "model", threads: int | None = None, progre
         with open(os.path.join(workdir, "ccx.log")) as log:
             tail = "".join(log.readlines()[-25:])
         raise RuntimeError(f"CalculiX failed:\n{tail}")
+    with open(stamp, "w") as f:
+        f.write(digest)
+
+
+def _fits_in_memory(deck_bytes: int) -> int:
+    """How many solves fit in the memory that is free. One needs about what the
+    main solve needed, or failing that some 140 times the size of its input file."""
+    try:
+        import resource
+        need = max(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * 1024.0, 140.0 * deck_bytes)
+        with open("/proc/meminfo") as f:
+            free = next(float(ln.split()[1]) * 1024.0 for ln in f if ln.startswith("MemAvailable"))
+        return max(1, int(0.8 * free / need)) if need > 0 else 1
+    except Exception:
+        return 1
 
 
 def run_static_cases(workdir: str, cases: list[list[tuple[int, np.ndarray]]], job: str = "model",
@@ -189,8 +211,10 @@ def run_static_cases(workdir: str, cases: list[list[tuple[int, np.ndarray]]], jo
         with open(os.path.join(workdir, names[-1] + ".inp"), "w") as f:
             f.write(deck + "\n".join(lines) + "\n")
     env = dict(os.environ, OMP_NUM_THREADS="1", CCX_NPROC_STIFFNESS="1", CCX_NPROC_EQUATION_SOLVER="1")
-    width = max(1, min(len(names), (os.cpu_count() or 2) - 1))
-    todo, live = list(names), []
+    # As many side by side as there are cores and memory for: each needs about
+    # what the main solve needed, and running out gets a solve killed.
+    width = max(1, min(len(names), (os.cpu_count() or 2) - 1, _fits_in_memory(len(deck))))
+    todo, live, done = list(names), [], 0
     while todo or live:
         while todo and len(live) < width:
             name = todo.pop(0)
@@ -200,7 +224,18 @@ def run_static_cases(workdir: str, cases: list[list[tuple[int, np.ndarray]]], jo
         name, log, proc = live.pop(0)
         code = proc.wait()
         log.close()
-        progress(f"joint flexing shapes: {len(names) - len(todo) - len(live)} of {len(names)}")
+        if code < 0 and width > 1:
+            # killed, most likely for memory: the rest one at a time
+            for other, lg, pr in live:
+                pr.kill()
+                pr.wait()
+                lg.close()
+                todo.insert(0, other)
+            todo.insert(0, name)
+            live, width = [], 1
+            continue
+        done += 1
+        progress(f"joint flexing shapes: {done} of {len(names)}")
         if code != 0 or not os.path.exists(os.path.join(workdir, name + ".frd")):
             for _, lg, pr in live:
                 pr.kill()
