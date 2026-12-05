@@ -155,7 +155,7 @@ one can be overridden under "Model assumptions":
 | Screws, inserts | A2 stainless 8.0, brass 8.5 g/cm³; 193 000 MPa in tension | a screw's mass, and its stretch across each joint (tensile stress area over the length between head and thread) |
 | Screw joints | from each screw and the parts it clamps | see "Screw joints" below; one multiplier (default 1) scales them all |
 | Rail block | 63 000 N/mm (MGN12H), 44 000 (MGN12C) | HIWIN MGN catalogue, rigidity at Z0 preload |
-| Belts | for 6 mm GT2 on a 370 mm beam: 76 N/mm along the rail at the toolhead, 89 N/mm in gantry travel | Gates PowerGrip GT2 2 mm tensile modulus (18 000 lbf per inch of width), both runs of both CoreXY belts, motors that give a little. Belt stretch alone is the same in both directions; along the rail the gantry also racks (one end gets ahead of the other), and only the belts are taken to resist that. 9 mm belts: 110 and 129. Four motors (all-wheel drive) shorten the long run of each belt: 128 both ways for 6 mm, 187 for 9 mm. |
+| Belts | for 6 mm GT2 on a 370 mm beam: 86 N/mm along the rail at the toolhead, 111 N/mm in gantry travel | Gates PowerGrip GT2 2 mm tensile modulus (18 000 lbf per inch of width), both runs of both CoreXY belts, motors that give a little. Run lengths follow from the machine: the short run of each belt is 1.1 beam lengths (half the beam, half the Y travel, the wraps), the long run 3.3. Belt stretch alone is the same in both directions; along the rail the gantry also racks (one end gets ahead of the other), and only the belts are taken to resist that. 9 mm belts: 124 and 159. Four motors (all-wheel drive) shorten the long run of each belt: 171 both ways for 6 mm, 247 for 9 mm. Published tensile tests of GT2 belt show it stiffening with load, so tension matters somewhat; that is not modelled. |
 | Rail block rolling about the rail | 2.3 × 10⁶ N·mm/rad (MGN12H) | the two ball rows a rail width apart, at the catalogue stiffness. Miniature blocks are weakest this way, and it is not in the catalogue: a candidate for fitting. |
 | Hold on each X beam end against twisting | 2 × 10⁶ N·mm/rad | a rough figure: an MGN9H block pitching on its Y rail. With a 2020 beam this takes about a third off the twist stiffness the toolhead feels. |
 | X beam | section read from the CAD | 6063-T5 aluminium, steel rail acting with it. For a 2020 this gives I = 0.748 cm⁴ and J = 0.095 cm⁴; vendors list 0.74 and 0.087. |
@@ -226,12 +226,12 @@ About 360 000 and 270 000 nodes, roughly seventeen and thirteen minutes on four 
 |---|---|---|
 | Toolhead mass | 554 g | 419 g |
 | Centre of mass from the rail block | 35 mm | 25 mm |
-| Gantry on its belts (Y) | 40 Hz | 43 Hz |
-| Toolhead on its belts (X) | 58 Hz | 66 Hz |
+| Gantry on its belts (Y) | 45 Hz | 47 Hz |
+| Toolhead on its belts (X) | 61 Hz | 70 Hz |
 | Toolhead rocking, X beam bending and twisting | 93, 120 Hz | 113, 114 Hz |
 | First mode with the extruder flexing | 184 Hz | 167 Hz |
-| Suggested shaper, X | ZV 58 Hz, 14 000 mm/s² | ZV 66 Hz, 18 700 mm/s² |
-| Suggested shaper, Y | ZV 40 Hz, 6 300 mm/s² | ZV 43 Hz, 7 300 mm/s² |
+| Suggested shaper, X | MZV 61 Hz, 13 000 mm/s² | MZV 70 Hz, 17 200 mm/s² |
+| Suggested shaper, Y | MZV 44 Hz, 6 500 mm/s² | MZV 47 Hz, 7 500 mm/s² |
 
 Xol comes out ahead on both axes, and the reason is mass: the main peak in each
 direction is the moving mass on the belts, and Xol is a quarter lighter. Flexing
