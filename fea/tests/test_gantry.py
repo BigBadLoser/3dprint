@@ -55,8 +55,8 @@ def test_midspan_springs_match_the_textbook():
 
 def test_wider_belt_is_stiffer_but_the_motor_caps_it():
     (x6, y6), (x9, y9) = belt_stiffness(6, 370), belt_stiffness(9, 370)
-    assert 70 < y6 < 110 and 1.3 < y9 / y6 < 1.5
-    assert 0.8 < x6 / y6 < 0.9            # the gantry racks when the toolhead is pulled along the rail
+    assert 90 < y6 < 130 and 1.3 < y9 / y6 < 1.5
+    assert 0.7 < x6 / y6 < 0.85           # the gantry racks when the toolhead is pulled along the rail
 
 
 def test_four_motors_hold_both_directions_alike():

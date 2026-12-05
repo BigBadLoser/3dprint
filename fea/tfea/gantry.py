@@ -192,8 +192,11 @@ def belt_stiffness(width: float, span: float, motors: int = 2) -> tuple[float, f
     what makes the toolhead direction the softer one.
     """
     ea = BELT_EA_PER_MM * width
-    ka = ea / (1.5 * span)
-    kb = ka if motors >= 4 else ea / (3.5 * span)
+    # Short run: half the beam, half the Y travel (taken equal to the beam) and a
+    # tenth for the wraps round idlers and pulley. Long run: the same, then to the
+    # front idler's far side and back along the whole of Y and across the frame.
+    ka = ea / (1.1 * span)
+    kb = ka if motors >= 4 else ea / (3.3 * span)
     # stretch of each run per unit of: toolhead x, gantry y, racking, belt fed past each motor
     n = 5 if motors < 4 else 7
     runs = np.zeros((4, n))

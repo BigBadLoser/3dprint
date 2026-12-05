@@ -9,7 +9,7 @@ import time
 import numpy as np
 
 from .cad import Part, load_step
-from .classify import Role, classify, materials_for, part_mass_g
+from .classify import MESH_MIN_VOLUME, Role, classify, materials_for, part_mass_g
 from .detect import Fastener, fastener_axis, find_overlaps, find_nozzle, rail_frame
 from .frf import transmissibility
 from .params import BASE_EXTRA_MODES, DEFAULT_PARAMS, FAST_PARAMS, PROFILE_PARAMS, base_key, full_key
@@ -70,7 +70,15 @@ def auto_setup(parts: list[Part], progress=lambda m: None) -> dict:
     roles = dict(auto)
     progress("checking for alternate versions of parts")
     meshed = [p.id for p in parts if roles[p.id].role == "mesh"]
-    variants = resolve_variants(parts, roles, find_overlaps(parts, meshed))
+    pairs = find_overlaps(parts, meshed)
+    # two of the same weight-only thing in one place are alternates too: a second probe
+    kinds: dict[str, list[int]] = {}
+    for p in parts:
+        if roles[p.id].role == "mass" and p.volume >= MESH_MIN_VOLUME:
+            kinds.setdefault(roles[p.id].kind, []).append(p.id)
+    for ids in kinds.values():
+        pairs += find_overlaps(parts, ids)
+    variants = resolve_variants(parts, roles, pairs)
     # Hardware that touches nothing on the toolhead (rail screws, a probe dock)
     # stays behind when the toolhead moves.
     body = [p for p in parts if roles[p.id].role in ("mesh", "rigid", "carriage")]
