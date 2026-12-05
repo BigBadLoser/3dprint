@@ -160,6 +160,147 @@ def _generate(brep: str, size: float, min_size: float, algo3d: int, curvature: f
     return coords, tets, tris
 
 
+def _surface_mesh(brep: str, size: float, min_size: float, curvature: float):
+    """Triangles on the solid's faces only."""
+    gmsh.model.add("skin")
+    try:
+        gmsh.model.occ.importShapes(brep)
+        gmsh.model.occ.synchronize()
+        gmsh.option.setNumber("Mesh.MeshSizeMax", size)
+        gmsh.option.setNumber("Mesh.MeshSizeMin", min_size)
+        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", curvature)
+        gmsh.option.setNumber("Mesh.Algorithm", 6)
+        gmsh.option.setNumber("Mesh.ElementOrder", 1)
+        gmsh.model.mesh.generate(2)
+        tags, coords, _ = gmsh.model.mesh.getNodes()
+        idx = np.full(int(tags.max()) + 1, -1, dtype=np.int64)
+        idx[tags.astype(np.int64)] = np.arange(len(tags))
+        _, tri_nodes = gmsh.model.mesh.getElementsByType(2)
+        return coords.reshape(-1, 3), idx[tri_nodes.astype(np.int64)].reshape(-1, 3)
+    finally:
+        gmsh.model.remove()
+
+
+def clean_surface(xyz: np.ndarray, tris: np.ndarray, weld: float = 1e-3):
+    """Remove what CAD slivers leave in a surface mesh: triangles folded onto each other.
+
+    Faces a fraction of a micron wide mesh into pairs of triangles on the same
+    three points. Such a fold encloses nothing; taking both away leaves the
+    surface closed. Returns the triangles, or None if the surface is still not
+    a closed skin (every edge shared by exactly two triangles).
+    """
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    n = len(xyz)
+    pairs = cKDTree(xyz).query_pairs(weld, output_type="ndarray")
+    if len(pairs):
+        _, lab = connected_components(coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n)),
+                                      directed=False)
+        first = np.full(lab.max() + 1, n, dtype=np.int64)
+        np.minimum.at(first, lab, np.arange(n))
+        tris = first[lab][tris]
+    tris = tris[(tris[:, 0] != tris[:, 1]) & (tris[:, 1] != tris[:, 2]) & (tris[:, 0] != tris[:, 2])]
+    while True:
+        _, inv, cnt = np.unique(np.sort(tris, axis=1), axis=0, return_inverse=True, return_counts=True)
+        dup = cnt[inv.ravel()] > 1
+        if not dup.any():
+            break
+        tris = tris[~dup]
+    edges = np.sort(np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]]), axis=1)
+    _, count = np.unique(edges, axis=0, return_counts=True)
+    return tris if len(tris) and (count == 2).all() else None
+
+
+def _fill(xyz: np.ndarray, tris: np.ndarray, size: float, min_size: float, algo3d: int):
+    """Tetrahedra inside a closed triangle skin (outer skin plus any cavities)."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    used = np.unique(tris)
+    remap = np.full(len(xyz), -1, dtype=np.int64)
+    remap[used] = np.arange(len(used))
+    xyz, tris = xyz[used], remap[tris]
+    n = len(xyz)
+    r, c = np.r_[tris[:, 0], tris[:, 1]], np.r_[tris[:, 1], tris[:, 2]]
+    _, lab = connected_components(coo_matrix((np.ones(len(r)), (r, c)), shape=(n, n)), directed=False)
+    skin_of = lab[tris[:, 0]]
+    gmsh.model.add("fill")
+    try:
+        loops, extent = [], []
+        for comp in np.unique(skin_of):
+            surf = gmsh.model.addDiscreteEntity(2)
+            mine = tris[skin_of == comp]
+            nodes = np.unique(mine)
+            gmsh.model.mesh.addNodes(2, surf, (nodes + 1).tolist(), xyz[nodes].ravel().tolist())
+            gmsh.model.mesh.addElementsByType(surf, 2, [], (mine + 1).ravel().tolist())
+            loops.append(gmsh.model.geo.addSurfaceLoop([surf]))
+            extent.append(float(np.ptp(xyz[nodes], axis=0).sum()))
+        order = np.argsort(extent)[::-1]              # the biggest skin is the outside
+        gmsh.model.geo.addVolume([loops[i] for i in order])
+        gmsh.model.geo.synchronize()
+        gmsh.option.setNumber("Mesh.MeshSizeMax", size)
+        gmsh.option.setNumber("Mesh.MeshSizeMin", min_size)
+        gmsh.option.setNumber("Mesh.Algorithm3D", algo3d)
+        gmsh.option.setNumber("Mesh.Optimize", 1)
+        gmsh.option.setNumber("Mesh.SecondOrderLinear", 1)
+        gmsh.model.mesh.generate(3)
+        gmsh.model.mesh.setOrder(2)
+        tags, coords, _ = gmsh.model.mesh.getNodes()
+        coords = coords.reshape(-1, 3)
+        idx = np.full(int(tags.max()) + 1, -1, dtype=np.int64)
+        idx[tags.astype(np.int64)] = np.arange(len(tags))
+        _, tet_nodes = gmsh.model.mesh.getElementsByType(11)
+        tets = idx[tet_nodes.astype(np.int64)].reshape(-1, 10)
+        _, tri_nodes = gmsh.model.mesh.getElementsByType(9)
+        skin = idx[tri_nodes.astype(np.int64)].reshape(-1, 6)[:, :3]
+    finally:
+        gmsh.model.remove()
+    if len(tets) == 0:
+        raise RuntimeError("gmsh produced no volume elements")
+    return coords, tets, skin
+
+
+def _start_gmsh(threads: int) -> None:
+    # gmsh keeps broken state after a failed attempt, so restart it every time
+    if gmsh.isInitialized():
+        gmsh.finalize()
+    gmsh.initialize(interruptible=False)
+    gmsh.option.setNumber("General.Terminal", 0)
+    gmsh.option.setNumber("General.NumThreads", threads or os.cpu_count() or 1)
+
+
+def mesh_repaired(brep: str, size: float, threads: int = 0):
+    """Mesh a solid whose CAD faces overlap: skin first, clean it, then fill.
+
+    Tried at finer and finer settings, because a coarse skin over thin
+    features can cut through itself.
+    """
+    err = None
+    for sz, mn, curv in ((size, size / 5, 6), (size, size / 5, 12), (size * 0.75, size / 8, 8),
+                         (size * 0.75, size / 10, 16)):
+        _start_gmsh(threads)
+        try:
+            xyz, tris = _surface_mesh(brep, sz, mn, curv)
+        except Exception as e:
+            err = e
+            continue
+        finally:
+            gmsh.finalize()
+        tris = clean_surface(xyz, tris)
+        if tris is None:
+            err = RuntimeError("the surface does not close")
+            continue
+        for algo3d in (10, 1):
+            _start_gmsh(threads)
+            try:
+                return _fill(xyz, tris, sz, mn, algo3d)
+            except Exception as e:
+                err = e
+            finally:
+                gmsh.finalize()
+    raise RuntimeError(f"meshing failed: {err}")
+
+
 def mesh_shape(shape: TopoDS_Shape, size: float = 4.0, min_size: float | None = None,
                threads: int = 0) -> Mesh:
     """Mesh one solid with second-order tets. `size` is the target edge length in mm."""
@@ -173,12 +314,7 @@ def mesh_shape(shape: TopoDS_Shape, size: float = 4.0, min_size: float | None = 
         # happens when thin features are meshed coarsely: retry finer.
         for algo3d, sz, mn, curv in ((10, size, min_size, 4), (10, size, size / 5, 6),
                                      (1, size, size / 5, 6), (1, size * 0.75, size / 8, 8)):
-            # gmsh keeps broken state after a failed attempt, so restart it every time
-            if gmsh.isInitialized():
-                gmsh.finalize()
-            gmsh.initialize(interruptible=False)
-            gmsh.option.setNumber("General.Terminal", 0)
-            gmsh.option.setNumber("General.NumThreads", threads or os.cpu_count() or 1)
+            _start_gmsh(threads)
             try:
                 coords, tets, tris = _generate(brep, sz, mn, algo3d, curv)
                 break
@@ -187,7 +323,8 @@ def mesh_shape(shape: TopoDS_Shape, size: float = 4.0, min_size: float | None = 
             finally:
                 gmsh.finalize()
         else:
-            raise RuntimeError(f"meshing failed: {err}")
+            # usually sliver faces in the CAD: repair the skin instead of the solid
+            coords, tets, tris = mesh_repaired(brep, size, threads)
     finally:
         os.unlink(brep)
     tets = _drop_slivers(coords, tets)

@@ -148,7 +148,7 @@ def _cached_mesh(shape, size: float, cache_dir: str | None) -> tuple[Mesh, bool]
     path = None
     if cache_dir is not None:
         os.makedirs(cache_dir, exist_ok=True)
-        path = os.path.join(cache_dir, _shape_key(shape, size) + ".npz")
+        path = os.path.join(cache_dir, _shape_key(shape, size) + "-m2.npz")
         if os.path.exists(path):
             d = np.load(path)
             m = Mesh(d["nodes"], d["elems"], d["surf_tris"], str(d["etype"]))
