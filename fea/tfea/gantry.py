@@ -172,25 +172,45 @@ def gantry_springs(EI_travel, EI_up, GJ, span, position, k_belt_y, k_end=None) -
 
 # Gates PowerGrip GT2 2 mm: 18 000 lbf per inch of width per unit strain.
 BELT_EA_PER_MM = 18000 * 4.448 / 25.4
-# What a held NEMA17 gives at a 20-tooth pulley before it loses its step, N/mm of belt.
+# What a held NEMA17 gives at a 20-tooth pulley, N/mm of belt: see motor_stiffness().
 MOTOR_STIFFNESS = 540.0
+# How firmly a Y carriage holds the beam's end square, N mm/rad: an MGN12H block
+# resisting yaw, its catalogue stiffness spread over the 27 mm its ball rows cover.
+Y_BLOCK_YAW = 63000.0 * 27.0 ** 2 / 12
+
+
+def motor_stiffness(holding_torque: float, rated_current: float, run_current: float, pulley_teeth: int = 20,
+                    pitch: float = 2.0) -> float:
+    """N/mm of belt a held stepper gives: torque rises with rotor angle like a spring.
+
+    `holding_torque` (N m) and `rated_current` (A per phase) are from the data
+    sheet; `run_current` is Klipper's (RMS). A 1.8 degree motor has 50 rotor
+    teeth, so its torque is T sin(50 angle) and its stiffness 50 T per radian.
+    """
+    torque = holding_torque * run_current / rated_current        # peak of the sine drive against both phases on
+    r = pulley_teeth * pitch / (2 * np.pi)                       # mm
+    return 50.0 * torque * 1000.0 / (r * r)
 # How firmly an XY joint holds the beam's end against twisting, N mm/rad: an
 # MGN9H block pitching on its rail (stiffness of an MGN12H scaled to the smaller
 # balls, spread over the 24 mm its ball rows cover). A rough figure.
 BEAM_END_TWIST = 2.0e6
 
 
-def belt_stiffness(width: float, span: float, motors: int = 2) -> tuple[float, float]:
+def belt_stiffness(width: float, span: float, motors: int = 2, k_motor: float | None = None,
+                   k_rack: float | None = None) -> tuple[float, float]:
     """(along the rail at the toolhead, in gantry travel at the gantry), N/mm, for a CoreXY.
 
     Each belt runs from the toolhead past one XY joint straight to its motor
     (the short run) and from the toolhead past the other joint the long way
     round the frame back to the same motor. With four motors a second motor
     cuts the long run down to the length of the short one. Toolhead in the
-    middle of a square machine; the motors give a little; nothing but the belts
-    stops one end of the gantry getting ahead of the other (racking), which is
-    what makes the toolhead direction the softer one.
+    middle of a square machine; the motors give a little (`k_motor`, N/mm of
+    belt each). One end of the gantry getting ahead of the other (racking) is
+    resisted by the belts and by the Y carriages holding the beam square
+    (`k_rack`, N/mm at each end); it makes the toolhead direction the softer one.
     """
+    k_motor = k_motor or MOTOR_STIFFNESS
+    k_rack = 8.0 * Y_BLOCK_YAW / span ** 2 if k_rack is None else k_rack
     ea = BELT_EA_PER_MM * width
     # Short run: half the beam, half the Y travel (taken equal to the beam) and a
     # tenth for the wraps round idlers and pulley. Long run: the same, then to the
@@ -205,7 +225,8 @@ def belt_stiffness(width: float, span: float, motors: int = 2) -> tuple[float, f
     runs[2, [0, 1, 2, 4]] = -1, -1, 1, 1                     # belt 2, short run
     runs[3, [0, 1, 2, 4 if motors < 4 else 6]] = 1, 1, 1, -1    # belt 2, long run
     K = runs.T @ np.diag([ka, kb, ka, kb]) @ runs
-    K[3:, 3:] += np.eye(n - 3) * MOTOR_STIFFNESS
+    K[3:, 3:] += np.eye(n - 3) * k_motor
+    K[2, 2] += k_rack
     free = list(range(2, n))                                 # racking and the motors settle by themselves
     out = []
     for i in (0, 1):
@@ -215,7 +236,8 @@ def belt_stiffness(width: float, span: float, motors: int = 2) -> tuple[float, f
 
 def belt_defaults(params: dict, span: float) -> dict:
     """k_belt and k_belt_y for these assumptions, wherever they are left to be worked out."""
-    kx, ky = belt_stiffness(float(params["belt_width"]), span, int(params.get("belt_motors") or 2))
+    kx, ky = belt_stiffness(float(params["belt_width"]), span, int(params.get("belt_motors") or 2),
+                            params.get("k_motor"), params.get("k_rack"))
     return {"k_belt": params.get("k_belt") or kx, "k_belt_y": params.get("k_belt_y") or ky}
 
 

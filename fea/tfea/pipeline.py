@@ -13,7 +13,7 @@ from .classify import MESH_MIN_VOLUME, Role, classify, materials_for, part_mass_
 from .detect import Fastener, fastener_axis, find_overlaps, find_nozzle, rail_frame
 from .frf import transmissibility
 from .params import BASE_EXTRA_MODES, DEFAULT_PARAMS, FAST_PARAMS, PROFILE_PARAMS, base_key, full_key
-from .gantry import BEAM_END_TWIST, belt_defaults, gantry_from, gantry_section, pick_rail, rail_block_stiffness
+from .gantry import BEAM_END_TWIST, MOTOR_STIFFNESS, Y_BLOCK_YAW, belt_defaults, gantry_from, gantry_section, pick_rail, rail_block_stiffness
 from .reduce import Base, _skew, mass_cloud, rigid_mass, solve as solve_reduced, support_springs
 from .shaper import recommend
 from .model import G_TO_T, build_model
@@ -220,11 +220,13 @@ def summarize_setup(parts: list[Part], setup: dict, feats: dict, profile: dict |
     assumed = resolve_params(setup, feats["frame"], profile)
     span = float(assumed["beam_span"] or 370.0)
     assumed.update({k: round(v, 1) for k, v in belt_defaults(assumed, span).items()})
+    assumed["k_motor"] = assumed.get("k_motor") or MOTOR_STIFFNESS
+    assumed["k_rack"] = assumed["k_rack"] if assumed.get("k_rack") is not None else round(8 * Y_BLOCK_YAW / span ** 2, 1)
     assumed["printed_E"] = materials_for(assumed)["printed"][0]
     own = setup.get("params", {})
     return {"parts": rows,
             "assumed": {k: assumed[k] for k in ("k_belt", "k_belt_y", "k_rail_radial", "k_rail_lateral",
-                                                "k_rail_roll", "k_beam_end", "printed_E", "damping")},
+                                                "k_rail_roll", "k_beam_end", "k_motor", "k_rack", "printed_E", "damping")},
             # which of the values in use come from the printer profile rather than this project
             "from_profile": sorted(k for k in (profile or {}) if _follows_profile(k, own.get(k), profile)),
             "com_offset": offset,

@@ -31,6 +31,8 @@ DEFAULT_PARAMS = {
     "bearing_span": 0.6,       # fraction of the block length the ball rows act over
     "belt_width": 6.0,         # mm, GT2
     "belt_motors": 2,          # 2, or 4 for all-wheel drive: each belt held by a motor at both ends
+    "k_motor": None,           # N/mm of belt each held motor gives (default 540; gantry.motor_stiffness works it out)
+    "k_rack": None,            # N/mm at each beam end against racking (default: an MGN12H Y carriage's yaw stiffness)
     "k_belt": None,            # N/mm the toolhead feels along the rail (from belt width, span and motors)
     "k_belt_y": None,          # N/mm the gantry feels in its travel direction (likewise)
     "belt_point": None,        # where the belt holds the toolhead; default: rail block
@@ -51,11 +53,11 @@ DEFAULT_PARAMS = {
 # Assumptions that only touch the supports or the post-processing: changing
 # them never needs a new mesh or finite-element solve.
 FAST_PARAMS = {"k_rail_radial", "k_rail_lateral", "k_rail_roll", "k_beam_end", "bearing_span", "belt_width",
-               "belt_motors", "k_belt", "k_belt_y",
+               "belt_motors", "k_motor", "k_rack", "k_belt", "k_belt_y",
                "belt_point", "gantry", "beam_span", "beam_position", "gantry_extra_mass_g",
                "sensor_point", "damping", "f_max", "printed_E", "n_modes", "joint_stiffness"}
 # What a printer profile may carry from one project to the next.
-PROFILE_PARAMS = ("belt_width", "belt_motors", "k_belt", "k_belt_y", "k_rail_radial", "k_rail_lateral",
+PROFILE_PARAMS = ("belt_width", "belt_motors", "k_motor", "k_rack", "k_belt", "k_belt_y", "k_rail_radial", "k_rail_lateral",
                   "k_rail_roll", "k_beam_end", "beam_span",
                   "gantry_extra_mass_g", "damping", "printed_E", "joint_stiffness")
 BASE_EXTRA_MODES = 12    # clamped modes kept beyond the number of modes asked for

@@ -13,6 +13,8 @@
     ['printed_density', 'Printed part density, as meshed (g/cm³)'],
     ['belt_width', 'Belt width (mm)'],
     ['belt_motors', 'Belt motors (2, or 4 for all-wheel drive)'],
+    ['k_motor', 'Held motor stiffness at the belt (N/mm each)'],
+    ['k_rack', 'Y carriages holding the beam square (N/mm per end)'],
     ['k_belt', 'Belt stiffness at the toolhead (N/mm)'],
     ['k_belt_y', 'Belt stiffness at the gantry (N/mm)'],
     ['k_rail_radial', 'Rail block stiffness, into rail (N/mm)'],
@@ -28,7 +30,7 @@
     ['n_modes', 'Number of modes'],
   ];
   // values worked out from the assembly or from data sheets: empty means "use the worked-out value"
-  const AUTO = new Set(['printed_E', 'printed_density', 'k_belt', 'k_belt_y', 'damping', 'k_rail_radial', 'k_rail_lateral', 'k_rail_roll', 'k_beam_end', 'beam_span']);
+  const AUTO = new Set(['printed_E', 'printed_density', 'k_belt', 'k_belt_y', 'damping', 'k_rail_radial', 'k_rail_lateral', 'k_rail_roll', 'k_beam_end', 'beam_span', 'k_motor', 'k_rack']);
   const FILAMENTS = ['ASA', 'ABS', 'PETG', 'PLA', 'PC'];
   const JOINTS = { soft: 'give a little (springs)', rigid: 'weld the parts together' };
   const GANTRY = { auto: 'flexes (from the CAD, or a 2020 + MGN12)', fixed: 'held rigid' };

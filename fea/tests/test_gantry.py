@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from tfea.gantry import belt_stiffness, gantry_springs, section_from_grid, torsion_stiffness
+from tfea.gantry import belt_stiffness, gantry_springs, motor_stiffness, section_from_grid, torsion_stiffness
 
 
 def grid(mask, value):
@@ -56,7 +56,17 @@ def test_midspan_springs_match_the_textbook():
 def test_wider_belt_is_stiffer_but_the_motor_caps_it():
     (x6, y6), (x9, y9) = belt_stiffness(6, 370), belt_stiffness(9, 370)
     assert 90 < y6 < 130 and 1.3 < y9 / y6 < 1.5
-    assert 0.7 < x6 / y6 < 0.85           # the gantry racks when the toolhead is pulled along the rail
+    assert 0.85 < x6 / y6 < 0.97           # the gantry racks a little when the toolhead is pulled along the rail
+    free = belt_stiffness(6, 370, k_rack=0.0)
+    assert free[1] == pytest.approx(y6) and 0.7 < free[0] / y6 < 0.85    # more if only the belts resist it
+
+
+def test_motor_stiffness_follows_torque_and_current():
+    full = motor_stiffness(0.45, 2.0, 2.0)
+    assert full == pytest.approx(50 * 0.45 * 1000 / (40 / (2 * np.pi)) ** 2)
+    assert motor_stiffness(0.45, 2.0, 1.0) == pytest.approx(full / 2)
+    soft, stiff = belt_stiffness(9, 380, k_motor=200.0), belt_stiffness(9, 380, k_motor=600.0)
+    assert soft[0] < stiff[0] and soft[1] < stiff[1]
 
 
 def test_four_motors_hold_both_directions_alike():
