@@ -35,7 +35,7 @@ classification and the shaper suggestion.
 |---|---|
 | What each part is | Part and assembly names (`NEMA14`, `MGN12H`, `M3x8 SHCS`, `Rapido`, fans, PCBs, inserts), checked against size where a name is ambiguous. A printed part named after what it holds (`Hotend Mount`, `housing_rear_nema14`) stays a printed part. Anything unrecognised and bigger than 1 cm³ is assumed to be printed. Every decision is shown in the parts list and can be changed there. |
 | Screws | Axis, head end and thread diameter from the screw's cylindrical faces. |
-| What a screw clamps | Mesh nodes within the head radius along the screw's length are tied together, across every part the screw passes through. |
+| What a screw clamps | In each part the screw passes through, the mesh nodes within the head radius along the screw's length. Each such patch moves as one piece; springs join the patches of neighbouring parts (see "Screw joints"). |
 | Rail and travel direction | The rail block is the part named like `MGN12H`; the rail is the long part next to it. The short side of the rail's cross-section is the mounting normal. |
 | Nozzle | Lowest point of the hotend. |
 | Alternates | Design files often carry several options on top of each other (four hotend mounts, a probe carriage over the standard one). When two printed parts occupy the same space, the sub-assemblies they belong to are alternates: one is analysed, the other ignored with its screws and hardware. The one holding the rail block wins, otherwise the bigger one. "Alternates in this file" lists each choice with **Swap** and **Keep both**. |
@@ -50,6 +50,9 @@ classification and the shaper suggestion.
   with 1.25 mm bricks instead. You get a note when that happens.
 - **Motor and hotend** are rigid bodies with their mass and inertia, joined to the
   printed parts by their screws.
+- **Screw joints** give a little. Where a screw presses two parts together, the
+  joint is as stiff as those parts glued over the pressed area, plus the screw
+  itself in tension. See "Screw joints" below.
 - **Fans, PCBs, inserts, gears** carry mass but no stiffness. Their mass is spread
   over the nodes they sit on.
 - **The rail block** is rigid and held to the X beam by springs at four points of
@@ -98,7 +101,11 @@ changing belt stiffness or width, rail stiffness, the gantry, damping or the
 accelerometer position updates the results in a few seconds (most of that is
 reading the geometry back in). The printed parts' modulus is updated the same
 way, scaling each clamped mode by how much of its flexing is in printed parts.
-Changing parts, roles, mesh size, screw grip or print density needs a new
+Screw joint stiffness is fast too: alongside the modes, the analysis solves a
+few static shapes of the toolhead giving at its joints (one per low mode, run
+side by side on spare cores), which lets joints be softened or stiffened
+afterwards; a change of four times agrees with a full re-analysis within 1 %.
+Changing parts, roles, mesh size, screw grip spread or print density needs a new
 analysis; the status line says when results are behind.
 
 ### Fitting the model to your printer
@@ -110,6 +117,7 @@ between 10 and 200 Hz:
 - belt stiffness along the rail, and in the gantry's travel direction
 - damping
 - stiffness of the printed parts
+- stiffness of the screw joints (one multiplier for all of them)
 - rail block stiffness
 
 It compares the curves on a log scale with the overall level left free, starts
@@ -135,21 +143,38 @@ one can be overridden under "Model assumptions":
 |---|---|---|
 | Printed parts | ASA: 2200 MPa, 1.07 g/cm³ solid | filament data sheets (ISO 527 on printed bars: 2450 MPa flat, 2120 upright). ABS, PETG, PLA and PC are selectable. |
 | How solid the prints are | 0.8 | 4 walls, 40 % infill. Scales the modulus and density of the meshed CAD volume: 1760 MPa, 0.86 g/cm³. |
-| Screws, inserts | A2 stainless 8.0, brass 8.5 g/cm³ | mass only; a screw is rigid in the model |
+| Screws, inserts | A2 stainless 8.0, brass 8.5 g/cm³; 193 000 MPa in tension | a screw's mass, and its stretch across each joint (tensile stress area over the length between head and thread) |
+| Screw joints | from each screw and the parts it clamps | see "Screw joints" below; one multiplier (default 1) scales them all |
 | Rail block | 63 000 N/mm (MGN12H), 44 000 (MGN12C) | HIWIN MGN catalogue, rigidity at Z0 preload |
 | Belts | 89 N/mm at the toolhead for 6 mm GT2 on a 370 mm beam | Gates PowerGrip GT2 2 mm tensile modulus (18 000 lbf per inch of width), both runs of both CoreXY belts, motor holding stiffness in series. Set the width to 9 for 9 mm belts. |
 | X beam | section read from the CAD | 6063-T5 aluminium, steel rail acting with it. For a 2020 this gives I = 0.748 cm⁴ and J = 0.095 cm⁴; vendors list 0.74 and 0.087. |
 | Gantry mass besides beam and rail | 300 g | a guess: XY joints, idlers, Y carriages |
-| Screw grip spread | 0° | see below |
+| Screw grip spread | 30° | pressure cone of bolted-joint design (VDI 2230); see below |
 | Damping | 3 % | a guess; sets peak heights only |
 
-Screw grip spread is how much of the mating faces around a screw its preload
-holds together. At 0° a screw ties only what is under its head. At 30° (the
-pressure cone of an ideal machined joint) the faces are tied over a zone that
-widens along the screw. It matters for designs built as a stack on long screws
-such as the Stealthburner. Printed parts on heat-set inserts sit near the soft
-end, so 0° is the default. Running a design at both ends shows how much its
-result depends on joint quality.
+### Screw joints
+
+A screw does not weld parts together. In the model each part a screw passes
+through gets a rigid patch under the screw, and neighbouring patches are joined
+by springs at the face between them:
+
+- **the pressed plastic**, squeezed and sheared: as stiff as the two parts glued
+  together over the pressed area, through half the thickness of each patch.
+  Spread over four points, so the joint also resists tilting and twisting like a
+  glued disc of that size would.
+- **the screw**, stretching: steel, tensile stress area, length from head to
+  thread. It acts on the screw's axis, so it does not resist tilting.
+
+The pressed area starts as the head's footprint and widens with depth at the
+grip spread angle, but never beyond where the two faces really touch in the CAD.
+Outside that area the parts do not touch in the model at all, so a real joint
+with large, flat, well-seated faces is stiffer than this, and one on warped
+prints or heat-set inserts standing proud is softer. That is what the joint
+stiffness multiplier is for: leave it at 1 to compare designs, or let a fit to
+a measurement set it. The modes list shows how much of each mode's flexing is
+in which screws ("screws: part to part"), which points at the joints worth
+stiffening. "Weld the parts together" under Model assumptions brings back the
+old rigid joints.
 
 Compare designs with the same assumptions, and the same X beam span: the beam
 in each CAD file may differ in length, which changes belt stiffness and gantry
@@ -157,8 +182,10 @@ mass. Set "X beam span" to your printer's.
 
 Known simplifications:
 
-- A screw ties what it clamps rigidly, and nothing else touches. Real joints are
-  softer under the screw and stiffer around it.
+- Parts touch only where a screw presses them together. Faces that merely rest
+  on each other carry nothing.
+- Every joint is linear: no slipping, no gapping, the same stiffness however hard
+  it is shaken.
 - A part with no screw at all is bonded where it touches a neighbour, and the
   notes say so.
 - The belt is attached at the rail block, not at the real belt clamps.

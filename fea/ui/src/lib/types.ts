@@ -68,6 +68,7 @@ export interface Variant { kept: string; kept_ids: number[]; dropped: string; dr
 export type Params = Record<string, unknown> & {
   printed_material?: string;
   gantry?: 'auto' | 'fixed';
+  joints?: 'soft' | 'rigid';
   sensor_point?: Vec3 | null;
 };
 

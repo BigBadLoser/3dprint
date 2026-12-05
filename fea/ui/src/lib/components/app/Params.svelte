@@ -18,7 +18,8 @@
     ['k_rail_lateral', 'Rail block stiffness, across rail (N/mm)'],
     ['beam_span', 'X beam span (mm)'],
     ['gantry_extra_mass_g', 'Gantry mass besides beam and rail (g)'],
-    ['clamp_cone_deg', 'Screw grip spread (°, 0 = under the head only, 30 = ideal joint)'],
+    ['joint_stiffness', 'Screw joint stiffness (× the worked-out value)'],
+    ['clamp_cone_deg', 'Screw grip spread (°, 0 = under the head only, 30 = textbook)'],
     ['damping', 'Damping ratio'],
     ['mesh_size', 'Mesh size (mm)'],
     ['n_modes', 'Number of modes'],
@@ -26,6 +27,7 @@
   // values worked out from the assembly or from data sheets: empty means "use the worked-out value"
   const AUTO = new Set(['printed_E', 'printed_density', 'k_belt', 'k_belt_y', 'damping', 'k_rail_radial', 'k_rail_lateral', 'beam_span']);
   const FILAMENTS = ['ASA', 'ABS', 'PETG', 'PLA', 'PC'];
+  const JOINTS = { soft: 'give a little (springs)', rigid: 'weld the parts together' };
   const GANTRY = { auto: 'flexes (from the CAD, or a 2020 + MGN12)', fixed: 'held rigid' };
   const AXES = ['X', 'Y', 'Z'];
 
@@ -36,6 +38,7 @@
   let sensor = $state<(string | number | null)[]>(['', '', '']);
   let material = $state('ASA');
   let gantry = $state<'auto' | 'fixed'>('auto');
+  let joints = $state<'soft' | 'rigid'>('soft');
 
   // fill the form from the saved setup whenever it changes
   $effect(() => {
@@ -46,6 +49,7 @@
     sensor = Array.isArray(sp) && sp.length === 3 ? sp.map(String) : ['', '', ''];
     material = p.printed_material || 'ASA';
     gantry = p.gantry === 'fixed' ? 'fixed' : 'auto';
+    joints = p.joints === 'rigid' ? 'rigid' : 'soft';
   });
 
   const num = (v: unknown) => (typeof v === 'number' ? String(+v.toPrecision(4)) : '');
@@ -71,6 +75,7 @@
     p.sensor_point = xyz.every(Number.isFinite) ? [xyz[0], xyz[1], xyz[2]] : null;
     p.printed_material = material;
     p.gantry = gantry;
+    p.joints = joints;
     if (await app.saveSetup()) toast('Assumptions saved.');
   }
 </script>
@@ -98,6 +103,15 @@
         </Select.Content>
       </Select.Root>
       </div>
+      <div class="col-span-2 flex items-center gap-2">
+      <label class="text-muted-foreground flex-none" for="p-joints">Screw joints</label>
+      <Select.Root type="single" bind:value={joints}>
+        <Select.Trigger id="p-joints" size="sm" class="ml-auto min-w-0 max-w-[260px]"><span class="truncate">{JOINTS[joints]}</span></Select.Trigger>
+        <Select.Content>
+          {#each Object.entries(JOINTS) as [k, label] (k)}<Select.Item value={k} {label} />{/each}
+        </Select.Content>
+      </Select.Root>
+      </div>
       {#each PARAMS as [k, label] (k)}
         <label class="text-muted-foreground" for="p-{k}">{label}</label>
         <Input id="p-{k}" type="number" step="any" class="h-8 w-[110px] justify-self-end text-right" bind:value={values[k]} placeholder={num(auto[k])} />
@@ -109,7 +123,7 @@
       <p class="text-muted-foreground col-span-2 text-xs">
         Empty fields use the value shown in grey: from the filament data sheet, the rail maker's catalogue, the belt maker's data or the CAD.
         Type a number to override, clear it to go back. The accelerometer position is used only when all three are filled.
-        Use the same values for every design you compare. Changes to belts, rail, gantry, damping, modulus and accelerometer show in the results within seconds; the rest need a new analysis.
+        Use the same values for every design you compare. Changes to belts, rail, gantry, damping, modulus, screw joint stiffness and accelerometer show in the results within seconds; the rest need a new analysis.
       </p>
     </div>
     {#if fromProfile.length}
