@@ -60,11 +60,14 @@ classification and the shaper suggestion.
 - **Fans, PCBs, inserts, gears** carry mass but no stiffness. Their mass is spread
   over the nodes they sit on.
 - **The rail block** is rigid and held to the X beam by springs at four points of
-  its footprint, normal to and across the rail, so its pitch, yaw and roll
-  stiffness follow from the block's size. Along the rail it is held by the belts.
+  its footprint, normal to and across the rail, so its pitch and yaw stiffness
+  follow from the block's length, and its roll stiffness from ball rows a rail
+  width apart (or from the roll stiffness you give). Along the rail it is held
+  by the belts.
 - **The X beam** is not meshed. Beam theory gives what the rail block feels at
   mid-span: bending both ways, the tilt that goes with it, and twist. The beam's
-  ends cannot twist or move vertically. In the gantry's travel direction the
+  ends cannot move vertically, and each is held against twisting by a spring
+  that stands for the XY joint on its Y rail. In the gantry's travel direction the
   beam, the rail and the rest of the gantry's mass ride on the Y belts.
 
 Each run gives the natural frequencies, an animation of every mode, where the
@@ -123,6 +126,8 @@ between 10 and 200 Hz:
 - stiffness of the printed parts
 - stiffness of the screw joints (one multiplier for all of them)
 - rail block stiffness
+- how firmly the beam ends and the rail block resist the toolhead nodding about the
+  X beam (one multiplier for both)
 
 It compares the curves on a log scale with the overall level left free, starts
 from a spread of stiffness guesses so it does not settle on the wrong peak, and
@@ -150,7 +155,9 @@ one can be overridden under "Model assumptions":
 | Screws, inserts | A2 stainless 8.0, brass 8.5 g/cm³; 193 000 MPa in tension | a screw's mass, and its stretch across each joint (tensile stress area over the length between head and thread) |
 | Screw joints | from each screw and the parts it clamps | see "Screw joints" below; one multiplier (default 1) scales them all |
 | Rail block | 63 000 N/mm (MGN12H), 44 000 (MGN12C) | HIWIN MGN catalogue, rigidity at Z0 preload |
-| Belts | 89 N/mm at the toolhead for 6 mm GT2 on a 370 mm beam | Gates PowerGrip GT2 2 mm tensile modulus (18 000 lbf per inch of width), both runs of both CoreXY belts, motor holding stiffness in series. Set the width to 9 for 9 mm belts. |
+| Belts | for 6 mm GT2 on a 370 mm beam: 76 N/mm along the rail at the toolhead, 89 N/mm in gantry travel | Gates PowerGrip GT2 2 mm tensile modulus (18 000 lbf per inch of width), both runs of both CoreXY belts, motors that give a little. Belt stretch alone is the same in both directions; along the rail the gantry also racks (one end gets ahead of the other), and only the belts are taken to resist that. 9 mm belts: 110 and 129. Four motors (all-wheel drive) shorten the long run of each belt: 128 both ways for 6 mm, 187 for 9 mm. |
+| Rail block rolling about the rail | 2.3 × 10⁶ N·mm/rad (MGN12H) | the two ball rows a rail width apart, at the catalogue stiffness. Miniature blocks are weakest this way, and it is not in the catalogue: a candidate for fitting. |
+| Hold on each X beam end against twisting | 2 × 10⁶ N·mm/rad | a rough figure: an MGN9H block pitching on its Y rail. With a 2020 beam this takes about a third off the twist stiffness the toolhead feels. |
 | X beam | section read from the CAD | 6063-T5 aluminium, steel rail acting with it. For a 2020 this gives I = 0.748 cm⁴ and J = 0.095 cm⁴; vendors list 0.74 and 0.087. |
 | Gantry mass besides beam and rail | 300 g | a guess: XY joints, idlers, Y carriages |
 | Screw grip spread | 30° | pressure cone of bolted-joint design (VDI 2230); see below |
@@ -193,8 +200,8 @@ Known simplifications:
 - A part with no screw at all is bonded where it touches a neighbour, and the
   notes say so.
 - The belt is attached at the rail block, not at the real belt clamps.
-- The gantry is the X beam on ideal supports. Y rails, XY joints and the frame
-  are rigid.
+- The gantry is the X beam on simple supports. The Y rails and XY joints appear
+  only as the spring that holds each beam end against twisting; the frame is rigid.
 - The toolhead sits at mid-span.
 - "Up" is assumed to be +Z in the CAD.
 - In the modes table, "vs compare" pairs modes by their number, not by what moves.
@@ -213,18 +220,18 @@ they are worked out from the forces at the supports instead.
 default assumptions on a 370 mm 2020 beam with 6 mm belts. The Xol file holds a
 probe carriage, a CPAP variant and four hotend mounts on top of each other; the
 alternates detection picks the standard carriage and a Rapido mount without help.
-About 280 000 and 140 000 nodes, roughly ten and six minutes on four cores.
+About 360 000 and 270 000 nodes, roughly seventeen and thirteen minutes on four cores.
 
 | | Stealthburner + CW2 | Xol + Sherpa Mini |
 |---|---|---|
 | Toolhead mass | 554 g | 419 g |
 | Centre of mass from the rail block | 35 mm | 25 mm |
 | Gantry on its belts (Y) | 40 Hz | 43 Hz |
-| Toolhead on its belts (X) | 62 Hz | 70 Hz |
-| Toolhead rocking, X beam bending and twisting | 98, 120 Hz | 111, 116 Hz |
-| First mode with the extruder flexing | 183 Hz | 169 Hz |
-| Suggested shaper, X | ZV 63 Hz, 16 500 mm/s² | ZV 70 Hz, 21 200 mm/s² |
-| Suggested shaper, Y | ZV 40 Hz, 6 400 mm/s² | ZV 43 Hz, 7 300 mm/s² |
+| Toolhead on its belts (X) | 58 Hz | 66 Hz |
+| Toolhead rocking, X beam bending and twisting | 93, 120 Hz | 113, 114 Hz |
+| First mode with the extruder flexing | 184 Hz | 167 Hz |
+| Suggested shaper, X | ZV 58 Hz, 14 000 mm/s² | ZV 66 Hz, 18 700 mm/s² |
+| Suggested shaper, Y | ZV 40 Hz, 6 300 mm/s² | ZV 43 Hz, 7 300 mm/s² |
 
 Xol comes out ahead on both axes, and the reason is mass: the main peak in each
 direction is the moving mass on the belts, and Xol is a quarter lighter. Flexing
@@ -234,7 +241,8 @@ on above the main peak than that, which says the model's joints, damping or
 gantry supports are still too kind. Fitting them to a measured resonance test
 (above) is how to find out which.
 
-How much the joints matter: with welded joints the rocking and extruder modes
+How much the joints matter (numbers from an earlier run with coarser meshes and
+stiffer supports): with welded joints the rocking and extruder modes
 above sit at 103, 133 and 204 Hz for the Stealthburner; with joints as springs
 at their worked-out stiffness, 98, 120 and 183 Hz. With every joint ten times
 softer, Xol's 111 Hz mode drops to 80 Hz and its 169 Hz mode to 126 Hz. Joint

@@ -14,7 +14,9 @@ from scipy.optimize import least_squares
 KNOBS = {
     "k_belt": ("belt stiffness along the rail", ("k_belt",), 0.1, 10.0),
     "k_belt_y": ("belt stiffness in gantry travel", ("k_belt_y",), 0.1, 10.0),
-    "k_rail": ("rail block stiffness", ("k_rail_radial", "k_rail_lateral"), 0.03, 10.0),
+    "k_rail": ("rail block stiffness", ("k_rail_radial", "k_rail_lateral", "k_rail_roll"), 0.03, 10.0),
+    # what resists the toolhead nodding about the X beam, besides the beam's own twisting
+    "k_nod": ("beam end and rail block against nodding", ("k_beam_end", "k_rail_roll"), 0.03, 10.0),
     "printed_E": ("stiffness of the printed parts", ("printed_E",), 0.2, 3.0),
     "joint_stiffness": ("stiffness of the screw joints", ("joint_stiffness",), 0.03, 30.0),
     "damping": ("damping ratio", ("damping",), 0.15, 6.0),
@@ -73,7 +75,7 @@ class Problem:
         p = dict(self.p0)
         for name, v in zip(self.knobs, x):
             for key in KNOBS[name][1]:
-                p[key] = self.p0[key] * float(np.exp(v))
+                p[key] = p[key] * float(np.exp(v))      # a setting two knobs share takes both factors
         return p
 
     def curves(self, x) -> dict:
@@ -116,7 +118,7 @@ def fit(rig, measured: dict, progress=lambda m: None, f_lo: float = 10.0, f_hi: 
     # The landscape has a dip wherever a model peak lines up with a measured one,
     # so start from several stiffness guesses and keep the best.
     starts = [np.zeros(n)]
-    stiff = [i for i, k in enumerate(prob.knobs) if k in ("k_belt", "k_belt_y", "k_rail", "joint_stiffness")]
+    stiff = [i for i, k in enumerate(prob.knobs) if k in ("k_belt", "k_belt_y", "k_rail", "k_nod", "joint_stiffness")]
     for i in stiff:
         for s in (-1.2, -0.6, 0.6, 1.2):
             x = np.zeros(n)

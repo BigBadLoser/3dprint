@@ -13,7 +13,7 @@ from .classify import Role, classify, materials_for, part_mass_g
 from .detect import Fastener, fastener_axis, find_overlaps, find_nozzle, rail_frame
 from .frf import transmissibility
 from .params import BASE_EXTRA_MODES, DEFAULT_PARAMS, FAST_PARAMS, PROFILE_PARAMS, base_key, full_key
-from .gantry import belt_stiffness, gantry_from, gantry_section, pick_rail, rail_block_stiffness
+from .gantry import BEAM_END_TWIST, belt_defaults, gantry_from, gantry_section, pick_rail, rail_block_stiffness
 from .reduce import Base, _skew, mass_cloud, rigid_mass, solve as solve_reduced, support_springs
 from .shaper import recommend
 from .model import G_TO_T, build_model
@@ -111,6 +111,9 @@ def resolve_params(setup: dict, frame, profile: dict | None = None) -> dict:
         k = rail_block_stiffness(frame.block_length)
         params["k_rail_radial"] = params["k_rail_radial"] or k
         params["k_rail_lateral"] = params["k_rail_lateral"] or params["k_rail_radial"]
+        # rolling about the rail: the two ball rows sit a rail width apart
+        params["k_rail_roll"] = params["k_rail_roll"] or params["k_rail_radial"] * (frame.rail_width / 2) ** 2
+    params["k_beam_end"] = params["k_beam_end"] or BEAM_END_TWIST
     return params
 
 
@@ -208,14 +211,12 @@ def summarize_setup(parts: list[Part], setup: dict, feats: dict, profile: dict |
                   "distance": float(np.linalg.norm(d - (d @ fr.axis) * fr.axis))}
     assumed = resolve_params(setup, feats["frame"], profile)
     span = float(assumed["beam_span"] or 370.0)
-    for key in ("k_belt", "k_belt_y"):
-        if assumed[key] is None:
-            assumed[key] = round(belt_stiffness(float(assumed["belt_width"]), span), 1)
+    assumed.update({k: round(v, 1) for k, v in belt_defaults(assumed, span).items()})
     assumed["printed_E"] = materials_for(assumed)["printed"][0]
     own = setup.get("params", {})
     return {"parts": rows,
             "assumed": {k: assumed[k] for k in ("k_belt", "k_belt_y", "k_rail_radial", "k_rail_lateral",
-                                                "printed_E", "damping")},
+                                                "k_rail_roll", "k_beam_end", "printed_E", "damping")},
             # which of the values in use come from the printer profile rather than this project
             "from_profile": sorted(k for k in (profile or {}) if _follows_profile(k, own.get(k), profile)),
             "com_offset": offset,
@@ -451,10 +452,7 @@ class Rig:
         """Assumptions with every 'work it out' value worked out."""
         p = dict(params or self.params)
         span = float(p.get("beam_span") or self.section["length"])
-        if p.get("k_belt") is None:
-            p["k_belt"] = belt_stiffness(float(p["belt_width"]), span)
-        if p.get("k_belt_y") is None:
-            p["k_belt_y"] = belt_stiffness(float(p["belt_width"]), span)
+        p.update(belt_defaults(p, span))
         if p.get("printed_E") is None:
             p["printed_E"] = self.meta["E_printed"]
         return p

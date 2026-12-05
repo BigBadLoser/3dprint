@@ -124,7 +124,9 @@ class Spring:
 def support_springs(frame, params: dict, gantry) -> list[Spring]:
     """Rail bearing, belt and (if modelled) the gantry's own supports."""
     sa = params["bearing_span"] * frame.block_length / 2
-    sl = frame.rail_width / 2
+    # the ball rows sit where they give the block its stiffness against rolling about the rail
+    roll = params.get("k_rail_roll")
+    sl = float(np.sqrt(roll / params["k_rail_radial"])) if roll else frame.rail_width / 2
     to = "gantry" if gantry is not None else "ground"
     out = []
     for ia in (-1, 1):

@@ -12,11 +12,14 @@
     ['printed_E', 'Printed part modulus, as meshed (MPa)'],
     ['printed_density', 'Printed part density, as meshed (g/cm³)'],
     ['belt_width', 'Belt width (mm)'],
+    ['belt_motors', 'Belt motors (2, or 4 for all-wheel drive)'],
     ['k_belt', 'Belt stiffness at the toolhead (N/mm)'],
     ['k_belt_y', 'Belt stiffness at the gantry (N/mm)'],
     ['k_rail_radial', 'Rail block stiffness, into rail (N/mm)'],
     ['k_rail_lateral', 'Rail block stiffness, across rail (N/mm)'],
+    ['k_rail_roll', 'Rail block stiffness, rolling about the rail (N·mm/rad)'],
     ['beam_span', 'X beam span (mm)'],
+    ['k_beam_end', 'Hold on each X beam end against twisting (N·mm/rad)'],
     ['gantry_extra_mass_g', 'Gantry mass besides beam and rail (g)'],
     ['joint_stiffness', 'Screw joint stiffness (× the worked-out value)'],
     ['clamp_cone_deg', 'Screw grip spread (°, 0 = under the head only, 30 = textbook)'],
@@ -25,7 +28,7 @@
     ['n_modes', 'Number of modes'],
   ];
   // values worked out from the assembly or from data sheets: empty means "use the worked-out value"
-  const AUTO = new Set(['printed_E', 'printed_density', 'k_belt', 'k_belt_y', 'damping', 'k_rail_radial', 'k_rail_lateral', 'beam_span']);
+  const AUTO = new Set(['printed_E', 'printed_density', 'k_belt', 'k_belt_y', 'damping', 'k_rail_radial', 'k_rail_lateral', 'k_rail_roll', 'k_beam_end', 'beam_span']);
   const FILAMENTS = ['ASA', 'ABS', 'PETG', 'PLA', 'PC'];
   const JOINTS = { soft: 'give a little (springs)', rigid: 'weld the parts together' };
   const GANTRY = { auto: 'flexes (from the CAD, or a 2020 + MGN12)', fixed: 'held rigid' };
@@ -69,7 +72,7 @@
     for (const [k] of PARAMS) {
       const raw = str(values[k]), v = parseFloat(raw);
       if (raw === '') p[k] = AUTO.has(k) ? null : p[k];
-      else if (Number.isFinite(v) && (v > 0 || (k === 'clamp_cone_deg' && v === 0))) p[k] = k === 'n_modes' ? Math.round(v) : v;
+      else if (Number.isFinite(v) && (v > 0 || (k === 'clamp_cone_deg' && v === 0))) p[k] = k === 'n_modes' || k === 'belt_motors' ? Math.round(v) : v;
     }
     const xyz = sensor.map((s) => parseFloat(str(s)));
     p.sensor_point = xyz.every(Number.isFinite) ? [xyz[0], xyz[1], xyz[2]] : null;

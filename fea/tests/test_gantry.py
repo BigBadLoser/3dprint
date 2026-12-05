@@ -1,5 +1,6 @@
 """Beam section properties and the springs the gantry gives the rail block."""
 import numpy as np
+import pytest
 
 from tfea.gantry import belt_stiffness, gantry_springs, section_from_grid, torsion_stiffness
 
@@ -53,5 +54,20 @@ def test_midspan_springs_match_the_textbook():
 
 
 def test_wider_belt_is_stiffer_but_the_motor_caps_it():
-    k6, k9 = belt_stiffness(6, 370), belt_stiffness(9, 370)
-    assert 70 < k6 < 110 and 1.3 < k9 / k6 < 1.5
+    (x6, y6), (x9, y9) = belt_stiffness(6, 370), belt_stiffness(9, 370)
+    assert 70 < y6 < 110 and 1.3 < y9 / y6 < 1.5
+    assert 0.8 < x6 / y6 < 0.9            # the gantry racks when the toolhead is pulled along the rail
+
+
+def test_four_motors_hold_both_directions_alike():
+    x2, y2 = belt_stiffness(9, 370)
+    x4, y4 = belt_stiffness(9, 370, motors=4)
+    assert x4 == pytest.approx(y4) and y4 > 1.3 * y2
+
+
+def test_beam_ends_that_give_soften_only_the_twist():
+    stiff = gantry_springs(EI_travel=2e9, EI_up=7e8, GJ=2e8, span=400.0, position=200.0, k_belt_y=100.0)
+    soft = gantry_springs(EI_travel=2e9, EI_up=7e8, GJ=2e8, span=400.0, position=200.0, k_belt_y=100.0, k_end=1e6)
+    assert soft["k_twist"] == pytest.approx(1e6)       # each side: half the beam and its end, equally stiff
+    assert all(soft[k] == stiff[k] for k in stiff if k != "k_twist")
+

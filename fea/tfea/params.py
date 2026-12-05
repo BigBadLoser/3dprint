@@ -27,14 +27,17 @@ DEFAULT_PARAMS = {
     # supports. None means: work it out from published data (see gantry.py).
     "k_rail_radial": None,     # N/mm rail block, normal to the rail mounting face (HIWIN catalogue)
     "k_rail_lateral": None,    # N/mm rail block, across the rail
+    "k_rail_roll": None,       # N mm/rad rail block, rolling about the rail (default: ball rows a rail width apart)
     "bearing_span": 0.6,       # fraction of the block length the ball rows act over
     "belt_width": 6.0,         # mm, GT2
-    "k_belt": None,            # N/mm the toolhead feels along the rail (from belt width and span)
-    "k_belt_y": None,          # N/mm the gantry feels in its travel direction (default: same)
+    "belt_motors": 2,          # 2, or 4 for all-wheel drive: each belt held by a motor at both ends
+    "k_belt": None,            # N/mm the toolhead feels along the rail (from belt width, span and motors)
+    "k_belt_y": None,          # N/mm the gantry feels in its travel direction (likewise)
     "belt_point": None,        # where the belt holds the toolhead; default: rail block
     # gantry: "auto" = X beam from the CAD or a standard 2020 + MGN12; "fixed" = rail held rigidly
     "gantry": "auto",
     "beam_span": None,         # mm between the beam's supports; default: the beam's length
+    "k_beam_end": None,        # N mm/rad each XY joint holds the beam's end against twisting (default: gantry.py)
     "beam_position": 0.5,      # where along the span the toolhead sits (0.5 = middle, the softest)
     "gantry_extra_mass_g": 300.0,   # XY joints, idlers and Y carriages that move with the beam
     # where the accelerometer used for resonance tests sits; None: on the toolhead board
@@ -47,11 +50,13 @@ DEFAULT_PARAMS = {
 
 # Assumptions that only touch the supports or the post-processing: changing
 # them never needs a new mesh or finite-element solve.
-FAST_PARAMS = {"k_rail_radial", "k_rail_lateral", "bearing_span", "belt_width", "k_belt", "k_belt_y",
+FAST_PARAMS = {"k_rail_radial", "k_rail_lateral", "k_rail_roll", "k_beam_end", "bearing_span", "belt_width",
+               "belt_motors", "k_belt", "k_belt_y",
                "belt_point", "gantry", "beam_span", "beam_position", "gantry_extra_mass_g",
                "sensor_point", "damping", "f_max", "printed_E", "n_modes", "joint_stiffness"}
 # What a printer profile may carry from one project to the next.
-PROFILE_PARAMS = ("belt_width", "k_belt", "k_belt_y", "k_rail_radial", "k_rail_lateral", "beam_span",
+PROFILE_PARAMS = ("belt_width", "belt_motors", "k_belt", "k_belt_y", "k_rail_radial", "k_rail_lateral",
+                  "k_rail_roll", "k_beam_end", "beam_span",
                   "gantry_extra_mass_g", "damping", "printed_E", "joint_stiffness")
 BASE_EXTRA_MODES = 12    # clamped modes kept beyond the number of modes asked for
 

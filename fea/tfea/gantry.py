@@ -154,39 +154,68 @@ class Gantry:
         return {k: (v.tolist() if isinstance(v, np.ndarray) else v) for k, v in asdict(self).items()}
 
 
-def gantry_springs(EI_travel: float, EI_up: float, GJ: float, span: float, position: float,
-                   k_belt_y: float) -> dict:
-    """Beam theory for a beam held at both ends: free to tilt there, not to twist."""
+def gantry_springs(EI_travel, EI_up, GJ, span, position, k_belt_y, k_end=None) -> dict:
+    """Beam theory for a beam held at both ends: free to tilt there.
+
+    `k_end` (N mm/rad) is how firmly each end is held against twisting about the
+    beam's own axis; None means it cannot twist there at all.
+    """
     a, b, L = position, span - position, span
     k_side = 3 * EI_travel * L / (a * a * b * b)
-    return {
-        "k_travel": 1.0 / (1.0 / k_belt_y + 1.0 / k_side),
-        "k_up": 3 * EI_up * L / (a * a * b * b),
-        "k_twist": GJ * (1 / a + 1 / b),
-        "k_tilt_travel": 3 * EI_up * L * L / (a ** 3 + b ** 3),
-        "k_tilt_up": 3 * EI_travel * L * L / (a ** 3 + b ** 3),
-    }
+    give = 1.0 / k_end if k_end else 0.0
+    return {"k_travel": 1.0 / (1.0 / k_belt_y + 1.0 / k_side),
+            "k_up": 3 * EI_up * L / (a * a * b * b),
+            "k_twist": 1.0 / (a / GJ + give) + 1.0 / (b / GJ + give),
+            "k_tilt_travel": 3 * EI_up * L * L / (a ** 3 + b ** 3),
+            "k_tilt_up": 3 * EI_travel * L * L / (a ** 3 + b ** 3)}
 
 
-# Gates PowerGrip GT2, 2 mm pitch, fibreglass cord: 18 000 lbf per unit strain per inch of width
-BELT_EA_PER_MM = 18000 * 4.448 / 25.4          # N per unit strain per mm of width
-MOTOR_STIFFNESS = 540.0                         # N/mm at a 20-tooth pulley, 0.45 N m NEMA17 holding
+# Gates PowerGrip GT2 2 mm: 18 000 lbf per inch of width per unit strain.
+BELT_EA_PER_MM = 18000 * 4.448 / 25.4
+# What a held NEMA17 gives at a 20-tooth pulley before it loses its step, N/mm of belt.
+MOTOR_STIFFNESS = 540.0
+# How firmly an XY joint holds the beam's end against twisting, N mm/rad: an
+# MGN9H block pitching on its rail (stiffness of an MGN12H scaled to the smaller
+# balls, spread over the 24 mm its ball rows cover). A rough figure.
+BEAM_END_TWIST = 2.0e6
 
 
-def belt_stiffness(width: float, span: float) -> float:
-    """Stiffness the toolhead feels from a CoreXY belt pair, N/mm.
+def belt_stiffness(width: float, span: float, motors: int = 2) -> tuple[float, float]:
+    """(along the rail at the toolhead, in gantry travel at the gantry), N/mm, for a CoreXY.
 
-    Each belt runs from the toolhead to its motor both ways round. For a machine
-    whose X beam is `span` long the two runs are roughly 1.5 and 3.5 spans. The
-    motors' holding stiffness is in series.
+    Each belt runs from the toolhead past one XY joint straight to its motor
+    (the short run) and from the toolhead past the other joint the long way
+    round the frame back to the same motor. With four motors a second motor
+    cuts the long run down to the length of the short one. Toolhead in the
+    middle of a square machine; the motors give a little; nothing but the belts
+    stops one end of the gantry getting ahead of the other (racking), which is
+    what makes the toolhead direction the softer one.
     """
     ea = BELT_EA_PER_MM * width
-    k_belts = 2 * ea * (1 / (1.5 * span) + 1 / (3.5 * span))
-    return 1.0 / (1.0 / k_belts + 1.0 / (2 * MOTOR_STIFFNESS))
+    ka = ea / (1.5 * span)
+    kb = ka if motors >= 4 else ea / (3.5 * span)
+    # stretch of each run per unit of: toolhead x, gantry y, racking, belt fed past each motor
+    n = 5 if motors < 4 else 7
+    runs = np.zeros((4, n))
+    runs[0, [0, 1, 2, 3]] = 1, -1, -1, -1                    # belt 1, short run
+    runs[1, [0, 1, 2, 3 if motors < 4 else 5]] = -1, 1, -1, 1   # belt 1, long run
+    runs[2, [0, 1, 2, 4]] = -1, -1, 1, 1                     # belt 2, short run
+    runs[3, [0, 1, 2, 4 if motors < 4 else 6]] = 1, 1, 1, -1    # belt 2, long run
+    K = runs.T @ np.diag([ka, kb, ka, kb]) @ runs
+    K[3:, 3:] += np.eye(n - 3) * MOTOR_STIFFNESS
+    free = list(range(2, n))                                 # racking and the motors settle by themselves
+    out = []
+    for i in (0, 1):
+        out.append(float(K[i, i] - K[i, free] @ np.linalg.solve(K[np.ix_(free, free)], K[free, i])))
+    return out[0], out[1]
 
 
-# HIWIN MGN catalogue, rigidity at Z0 preload (N/mm). The Gothic-arch contact
-# carries load equally in every direction, so the same value is used across the rail.
+def belt_defaults(params: dict, span: float) -> dict:
+    """k_belt and k_belt_y for these assumptions, wherever they are left to be worked out."""
+    kx, ky = belt_stiffness(float(params["belt_width"]), span, int(params.get("belt_motors") or 2))
+    return {"k_belt": params.get("k_belt") or kx, "k_belt_y": params.get("k_belt_y") or ky}
+
+
 RAIL_BLOCK_STIFFNESS = {"MGN12C": 44000.0, "MGN12H": 63000.0}
 
 
@@ -273,11 +302,12 @@ def gantry_from(section: dict | None, params: dict) -> Gantry | None:
     c = section
     span = float(params.get("beam_span") or c["length"])
     position = span * float(params.get("beam_position") or 0.5)
-    k_belt_y = float(params.get("k_belt_y") or belt_stiffness(float(params["belt_width"]), span))
+    k_belt_y = float(belt_defaults(params, span)["k_belt_y"])
+    k_end = params.get("k_beam_end") or BEAM_END_TWIST
     mass = c["mass_per_mm"] * span + float(params["gantry_extra_mass_g"])
     return Gantry(point=c["point"], travel=c["travel"], up=c["up"], span=span, position=position, mass=mass,
                   source=c["source"],
-                  **gantry_springs(c["EI_travel"], c["EI_up"], c["GJ"], span, position, k_belt_y))
+                  **gantry_springs(c["EI_travel"], c["EI_up"], c["GJ"], span, position, k_belt_y, k_end))
 
 
 def make_gantry(parts, roles, frame, params: dict, cache_dir: str | None = None,
