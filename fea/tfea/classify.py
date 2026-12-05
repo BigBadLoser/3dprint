@@ -97,6 +97,9 @@ RULES: list[Rule] = [
          density=7.85, scope="leaf", max_volume=4000),
     Rule(r"\bm\d+(\.\d+)?\s*x\s*\d+|shcs|bhcs|fhcs|\bscrews?\b|\bbolts?\b|din ?912|iso ?4762|iso ?7380|iso ?10642",
          "fastener", "screw", density=8.0, scope="leaf", max_volume=6000),   # A2 stainless
+    # McMaster-Carr part numbers of machine screws (91292A115 is an M3 x 16 socket head, and so on)
+    Rule(r"^9(0128|0991|1290|1292|1294|1239|1306|2095|2125|2010|2855|3395)a\d{3,4}$", "fastener", "screw",
+         density=8.0, scope="leaf", max_volume=6000),
     Rule(r"insert|heat ?set", "mass", "heat-set insert", density=8.5, scope="leaf", max_volume=500),
     Rule(r"\bnut\b|hexnut|washer|magnet|bearing|stift|spring|\bdin\b|\biso\b|shaft|gear|collet|grab ring|plunger",
          "mass", "hardware", density=7.85, scope="leaf", max_volume=4000),
@@ -108,6 +111,9 @@ RULES: list[Rule] = [
          r"|\bv6\b|chube|goliath|bambu ?hotend|\btz\b", "rigid", "hotend", density=3.6, group=True,
          # printed printheads and shrouds are named after the hotend they take or the nozzle they show
          exclude=_NOT_THE_THING + r"|\bfan\b|pap\b|assembly\s*-|print ?head|\bth\b|\bface\b|\bcam\b|front|rear"),
+    # a bed probe is electronics in a shell: its weight rides on whatever it is screwed to
+    Rule(r"beacon|cartographer|eddy|klicky|euclid", "mass", "probe", density=1.3, scope="path",
+         exclude=_NOT_THE_THING + r"|carriage"),
     Rule(r"5015", "mass", "fan", group=True, group_mass_g=27.0, scope="near"),
     Rule(r"4010|3010|2510|4020|axial fan|blower|\bfan\b", "mass", "fan", group=True, group_mass_g=12.0,
          scope="near", exclude=r"mount|duct|shroud"),

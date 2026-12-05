@@ -89,3 +89,13 @@ def test_printhead_named_after_its_hotend_is_printed():
     assert role(["Stealthburner", "SB Face - KNOMI + Nozzle Cam"], "SB Face", (65, 32, 128), volume=39000)[0] == "mesh"
     assert role(["Stealthburner"], "Rapido Hotend HF", (37, 23, 54), volume=11200) == ("rigid", "hotend")
     assert role(["Stealthburner", "BIGTREETECH EBB SB2240 CAN V1.0"], "Board", (54, 1, 50), volume=4000) == ("mass", "electronics")
+
+
+def test_mcmaster_numbers_are_screws_and_a_probe_is_weight():
+    assert role([], "91292A115", (6, 6, 19), volume=170) == ("fastener", "screw")
+    assert role([], "92125A126", (6, 6, 6), volume=60) == ("fastener", "screw")
+    assert role([], "57155K549", (12, 12, 5), volume=220)[0] == "mass"          # a bearing
+    probe = ["chariot_assembly", "Hardware", "Probes", "Beacon_RevH_Assm_Normal v1", "Beacon Module"]
+    assert role(probe, "BeaconG_LP001", (18, 19, 20), volume=5020) == ("mass", "probe")
+    assert role(["chariot_assembly", "Printed_Parts", "Probe_Mounts"], "[a]_probe_mount_eddy_current",
+                (52, 19, 15), volume=5520)[0] == "mesh"
