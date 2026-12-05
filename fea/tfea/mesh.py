@@ -260,6 +260,22 @@ def _fill(xyz: np.ndarray, tris: np.ndarray, size: float, min_size: float, algo3
     return coords, tets, skin
 
 
+def _meshfix(xyz: np.ndarray, tris: np.ndarray):
+    """The skin made watertight by MeshFix (removes self-intersections, fills the gaps)."""
+    try:
+        import pymeshfix
+    except ImportError:
+        return xyz, None
+    try:
+        fix = pymeshfix.MeshFix(xyz, tris.astype(np.int32))
+        fix.repair(joincomp=False, remove_smallest_components=False)
+        pts = np.asarray(fix.points if hasattr(fix, "points") else fix.v, dtype=float)
+        skin = np.asarray(fix.faces if hasattr(fix, "faces") else fix.f, dtype=np.int64)
+    except Exception:
+        return xyz, None
+    return pts, clean_surface(pts, skin)
+
+
 def _start_gmsh(threads: int) -> None:
     # gmsh keeps broken state after a failed attempt, so restart it every time
     if gmsh.isInitialized():
@@ -286,18 +302,21 @@ def mesh_repaired(brep: str, size: float, threads: int = 0):
             continue
         finally:
             gmsh.finalize()
-        tris = clean_surface(xyz, tris)
-        if tris is None:
-            err = RuntimeError("the surface does not close")
-            continue
-        for algo3d in (10, 1):
-            _start_gmsh(threads)
-            try:
-                return _fill(xyz, tris, sz, mn, algo3d)
-            except Exception as e:
-                err = e
-            finally:
-                gmsh.finalize()
+        # first the gentle repair (folds only), then a full one that also cuts
+        # out places where the skin passes through itself and patches the holes
+        skins = [(xyz, clean_surface(xyz, tris)), _meshfix(xyz, tris)]
+        for pts, skin in skins:
+            if skin is None:
+                err = err or RuntimeError("the surface does not close")
+                continue
+            for algo3d in (10, 1):
+                _start_gmsh(threads)
+                try:
+                    return _fill(pts, skin, sz, mn, algo3d)
+                except Exception as e:
+                    err = e
+                finally:
+                    gmsh.finalize()
     raise RuntimeError(f"meshing failed: {err}")
 
 

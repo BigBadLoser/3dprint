@@ -14,7 +14,7 @@ from .detect import Fastener, fastener_axis, find_overlaps, find_nozzle, rail_fr
 from .frf import transmissibility
 from .params import BASE_EXTRA_MODES, DEFAULT_PARAMS, FAST_PARAMS, PROFILE_PARAMS, base_key, full_key
 from .gantry import belt_stiffness, gantry_from, gantry_section, pick_rail, rail_block_stiffness
-from .reduce import Base, mass_cloud, rigid_mass, solve as solve_reduced, support_springs
+from .reduce import Base, _skew, mass_cloud, rigid_mass, solve as solve_reduced, support_springs
 from .shaper import recommend
 from .model import G_TO_T, build_model
 from .solve import parse_dat, parse_frd_modes, run_ccx, run_static_cases, write_deck
@@ -349,8 +349,18 @@ def solve_base(parts: list[Part], setup: dict, workdir: str, cache_dir: str | No
         t = remap[model.bodies[bi].surf_tris]
         tris.append(t)
         tri_body.append(np.full(len(t), bi, dtype=np.int32))
+    # parts carried as mass only: remember which surface points each sits on, so
+    # the viewer can move them along with the toolhead
+    riders, rider_nodes = [], []
+    for pid, idx, _ in model.smeared:
+        on = remap[idx]
+        on = on[on >= 0]
+        if len(on):
+            riders.append({"part_id": int(pid), "start": sum(len(r) for r in rider_nodes), "count": int(len(on))})
+            rider_nodes.append(on)
     np.savez_compressed(
-        os.path.join(workdir, "base.npz"), lam=lam, L=L, Mrr=Mrr, center=center,
+        os.path.join(workdir, "base.npz"),
+        rider_nodes=np.concatenate(rider_nodes) if rider_nodes else np.zeros(0, dtype=np.int64), lam=lam, L=L, Mrr=Mrr, center=center,
         phi_nozzle=phi_nozzle, efrac=efrac, printed=printed, ref=ref, rot=rot, n_static=n_static,
         joint_S=joint_S, joint_of=np.array([sp[4] for sp in js], dtype=np.int64),
         nodes=model.nodes[layout.out_nodes].astype(np.float32),
@@ -378,6 +388,7 @@ def solve_base(parts: list[Part], setup: dict, workdir: str, cache_dir: str | No
                      for c in model.clusters],
         "screw_joints": [{"name": j.name, "radius": j.radius, "k_contact": j.k_contact, "k_shear": j.k_shear,
                           "k_bolt": j.k_bolt, "point": j.point.tolist()} for j in model.joints],
+        "riders": riders,
         "nozzle": model.nozzle.tolist(),
         "clamped_hz": freqs.tolist(),
         "warnings": model.warnings,
@@ -546,12 +557,28 @@ def resolve(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
               + np.einsum("jk,kni->jni", red.eta, rig.shapes.astype(float)))
     rigid = []
     for ci, c in enumerate(meta["clusters"]):
-        if c["kind"] in ("rigid", "carriage"):
+        if c["kind"] in ("rigid", "carriage") or c["part_ids"]:      # screws ride on their patch
             rc = np.array(c["center"]) - base.center
             rigid.append({**c,
                           "translation": (red.q_c[:, :3] + np.cross(red.q_c[:, 3:], rc)
                                           + red.eta @ z["ref"][:, ci, :]).tolist(),
                           "rotation": (red.q_c[:, 3:] + red.eta @ z["rot"][:, ci, :]).tolist()})
+    # fans, boards and other mass-only parts: the rigid motion that best follows
+    # the surface they sit on
+    for rd in meta.get("riders", []):
+        on = z["rider_nodes"][rd["start"]:rd["start"] + rd["count"]]
+        x = rig.nodes[on]
+        c = x.mean(axis=0)
+        u = shapes[:, on, :]                                   # (modes, k, 3)
+        if len(on) >= 3:
+            A = np.zeros((len(on), 3, 6))
+            A[:, :, :3] = np.eye(3)
+            A[:, :, 3:] = -_skew(x - c)                        # u = t + w x r
+            sol = u.reshape(len(u), -1) @ np.linalg.pinv(A.reshape(-1, 6)).T
+        else:
+            sol = np.concatenate([u.mean(axis=1), np.zeros((len(u), 3))], axis=1)
+        rigid.append({"name": "", "kind": "mass", "part_ids": [rd["part_id"]], "center": c.tolist(),
+                      "translation": sol[:, :3].tolist(), "rotation": sol[:, 3:].tolist()})
     np.savez_compressed(os.path.join(workdir, "modes.npz"), nodes=z["nodes"], tris=z["tris"],
                         tri_body=z["tri_body"], shapes=shapes.astype(np.float32))
 

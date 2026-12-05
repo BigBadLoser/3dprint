@@ -6,6 +6,7 @@ requires-python = ">=3.10,<3.13"
 dependencies = [
     "cadquery-ocp>=7.7,<7.9",
     "gmsh>=4.11",
+    "pymeshfix>=0.16",
     "numpy",
     "scipy",
 ]

@@ -5,7 +5,7 @@ design variants (stiffer mount, lighter shroud, different carriage) before print
 any of them.
 
 It does not contain an FEA solver. It automates the setup around existing ones:
-OpenCascade reads the CAD, gmsh meshes it, CalculiX solves it.
+OpenCascade reads the CAD, gmsh meshes it (with MeshFix repairing bad surfaces), CalculiX solves it.
 
 ## Run it
 
@@ -46,8 +46,12 @@ classification and the shaper suggestion.
 ## How the model is built
 
 - **Printed parts** are meshed with second-order tetrahedra and one material.
-  A part whose CAD surfaces self-intersect cannot be meshed that way and is meshed
-  with 1.25 mm bricks instead. You get a note when that happens.
+  CAD files often carry defects the mesher refuses: sliver faces a fraction of a
+  micron wide, or surfaces that pass through each other. For such a part the
+  surface alone is meshed, repaired (folded triangles removed, then MeshFix for
+  self-intersections) and filled with tetrahedra. Only if that also fails is the
+  part meshed with 1.25 mm bricks, which lose walls thinner than a brick; you
+  get a note when that happens.
 - **Motor and hotend** are rigid bodies with their mass and inertia, joined to the
   printed parts by their screws.
 - **Screw joints** give a little. Where a screw presses two parts together, the
