@@ -12,6 +12,7 @@
   import Detected from '$lib/components/app/Detected.svelte';
   import Params from '$lib/components/app/Params.svelte';
   import Results from '$lib/components/app/Results.svelte';
+  import CfdPanel from '$lib/components/app/CfdPanel.svelte';
 
   let file: HTMLInputElement;
   const upload = () => file.click();
@@ -51,10 +52,14 @@
         <PartsPanel />
         <Viewport />
         <aside class="bg-card flex min-h-0 flex-col gap-4 overflow-y-auto border-l p-3 max-[1100px]:col-span-full max-[1100px]:border-t max-[1100px]:border-l-0">
-          <RunBox />
-          <Detected />
-          {#if app.setup}<Params />{/if}
-          <Results />
+          {#if app.tab === 'cfd'}
+            <CfdPanel />
+          {:else}
+            <RunBox />
+            <Detected />
+            {#if app.setup}<Params />{/if}
+            <Results />
+          {/if}
         </aside>
       </main>
     {/if}

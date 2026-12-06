@@ -4,7 +4,7 @@ export type Vec3 = [number, number, number];
 export type Role = 'mesh' | 'rigid' | 'mass' | 'fastener' | 'carriage' | 'ground' | 'ignore';
 
 export interface Status {
-  job?: 'ingest' | 'refresh' | 'run' | 'fit';
+  job?: 'ingest' | 'refresh' | 'run' | 'fit' | 'cfd_setup' | 'cfd';
   state: 'idle' | 'running' | 'done' | 'error';
   message: string;
   error?: string | null;
@@ -21,6 +21,8 @@ export interface Project {
   /** results are behind the setup: 'fast' needs seconds to fix, 'full' a new analysis */
   stale?: false | 'fast' | 'full';
   headline: { mass_g: number; modes_hz: number[] } | null;
+  /** airflow: what has been done, and whether it is behind the setup */
+  cfd?: { report: boolean; results: boolean; report_stale: boolean; results_stale: boolean };
 }
 
 export interface Part {
@@ -130,3 +132,57 @@ export interface Results {
 
 export interface Geometry { parts: { id: number; v: string; t: string }[] }
 export interface MeshPayload { nodes: string; tris: string; tri_body: string; n_modes: number }
+
+// ---- airflow (CFD) of the part-cooling duct
+
+export interface CfdFan {
+  name: string; centre: Vec3; normal: Vec3; axis: Vec3;
+  width_mm: number; height_mm: number; open_fraction: number; rim: boolean;
+  size_mm: Vec3; type: string; type_auto: string;
+}
+export interface CfdOutlet {
+  centre: Vec3; normal: Vec3; area_mm2: number;
+  /** where the outlet's direction meets the bed; null when it does not point down */
+  aim: [number | null, number | null, number | null];
+  miss_mm: number; side: 'left' | 'right' | 'centre';
+}
+export interface CfdReport {
+  cell_mm: number; shape: Vec3; fluid_cm3: number; duct_cm3: number;
+  fans: CfdFan[]; inlet_area_mm2: number[]; outlets: CfdOutlet[]; notes: string[];
+  frame: number[][];
+  key: string; stale?: boolean;
+  solve_cells: number; solve_cell_mm: number; box_corners: Vec3[]; cell_limit: number;
+  cores: number; estimate_s: number; iterations: number; flows_fraction: number[];
+  openfoam: boolean; refused: string | null;
+  found: { duct_cm3: number; outlets: number };
+  fan_types: Record<string, string>;
+  seals: [Vec3, Vec3][];
+}
+
+export interface CfdOutletFlow {
+  outlet: number; side: string; area_mm2: number; flow_lpm: number; share: number; mean_speed: number; backflow: number;
+}
+export interface CfdNozzle {
+  height_mm: number; mean_speed: number; max_speed: number; mean_down: number; sector_speeds: number[]; evenness: number;
+}
+export interface CfdMetrics {
+  inlets: { patch: string; flow_lpm: number; p_static_pa: number; p_total_pa: number; area_mm2: number }[];
+  outlets: { outlets: CfdOutletFlow[]; total_m3s: number; by_side: Record<string, number>; left_right_balance: number | null };
+  nozzle: CfdNozzle[];
+  heater: { mean_speed: number | null; p95_speed: number | null; cells: number };
+  duct: { dead_fraction: number | null; u_ref?: number; dead_centre?: Vec3 | null };
+}
+export interface CfdPlane { x0: number; y0: number; step: number; nx: number; ny: number; speed: (number | null)[][] }
+export interface CfdFanResult {
+  inlet: string; name: string; type: string; speed: number;
+  fan_curve: [number, number][]; duct_curve: [number, number][]; solved: [number, number][];
+  flow_lpm: number; pressure_pa: number; free_lpm: number; fit_error: number;
+}
+export interface CfdResults {
+  fans: CfdFanResult[];
+  fraction: number; extrapolated: boolean; total_flow_lpm: number;
+  metrics: CfdMetrics; planes: CfdPlane[]; plane_heights: number[];
+  solved: { cells: number; cell_mm: number; cores: number; turbulent: boolean; elapsed_s: number; created: number };
+  points: { fraction: number; flow_lpm: number; converged: boolean; iterations: number | null; through_outlets: number | null }[];
+  method: string; notes: string[]; stale?: boolean;
+}

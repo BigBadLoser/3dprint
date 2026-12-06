@@ -3,7 +3,7 @@
   import { fmt } from '$lib/format';
   import { Button } from '$lib/components/ui/button';
 
-  const LABEL: Record<string, string> = { ingest: 'Reading the assembly', refresh: 'Updating detection', run: 'Analysing', fit: 'Fitting' };
+  const LABEL: Record<string, string> = { ingest: 'Reading the assembly', refresh: 'Updating detection', run: 'Analysing', fit: 'Fitting', cfd_setup: 'Checking airflow setup', cfd: 'Solving airflow' };
 
   const st = $derived(app.status);
   const running = $derived(st?.state === 'running');

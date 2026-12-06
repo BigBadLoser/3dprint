@@ -10,7 +10,7 @@
   let { onUpload }: { onUpload: () => void } = $props();
 
   const NONE = '__none__';
-  const compareOptions = $derived(app.projects.filter((p) => p.id !== app.id && p.has_results));
+  const compareOptions = $derived(app.projects.filter((p) => p.id !== app.id && (app.tab === 'cfd' ? p.cfd?.results : p.has_results)));
 
   let renameOpen = $state(false);
   let deleteOpen = $state(false);

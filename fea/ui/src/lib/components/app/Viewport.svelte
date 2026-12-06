@@ -68,6 +68,7 @@
     v.showMode(id, res, Math.min(k, res.modes.length - 1)).catch((e) => toast.error(e.message));
   });
 
+  $effect(() => { viewer?.buildCfd(app.cfdReport); theme; });
   $effect(() => { viewer?.select(app.selected); });
   $effect(() => { viewer?.setTab(app.tab); });
   $effect(() => { if (viewer) { viewer.playing = app.playing; viewer.amp = app.amp; } });
@@ -83,6 +84,11 @@
       const p = app.selected == null ? null : app.summary?.parts.find((x) => x.id === app.selected);
       return p ? `${p.name} · ${ROLE_LABEL[p.role]} · ${fmt(p.mass_g)} g · ${p.reason}` : '';
     }
+    if (app.tab === 'cfd') {
+      const r = app.cfdReport;
+      if (!r) return 'Check the airflow setup to see the fans and duct outlets that were found.';
+      return `${r.fans.length} fan${r.fans.length === 1 ? '' : 's'} blowing in, ${r.outlets.length} duct outlet${r.outlets.length === 1 ? '' : 's'}; dashed lines run to where each outlet points at the bed`;
+    }
     const res = app.results;
     if (!res) return 'No results yet. Run the analysis first.';
     const m = res.modes[app.mode];
@@ -96,6 +102,7 @@
       <Tabs.List>
         <Tabs.Trigger value="setup">Setup</Tabs.Trigger>
         <Tabs.Trigger value="results">Results</Tabs.Trigger>
+        <Tabs.Trigger value="cfd">Cooling airflow</Tabs.Trigger>
       </Tabs.List>
     </Tabs.Root>
     <span class="flex-1"></span>
@@ -112,6 +119,14 @@
   <div bind:this={el} class="relative min-h-0 flex-1 overflow-hidden" style="background: var(--viewport)" data-testid="viewport">
     {#if hint}
       <div class="bg-card/85 pointer-events-none absolute top-2.5 left-2.5 max-w-[70%] rounded-md px-2.5 py-1.5 backdrop-blur-sm">{hint}</div>
+    {/if}
+    {#if app.tab === 'cfd' && app.cfdReport}
+      <div class="bg-card/85 pointer-events-none absolute bottom-2.5 left-2.5 flex flex-col gap-1 rounded-md px-2.5 py-2 text-xs backdrop-blur-sm">
+        <div class="flex items-center gap-1.5"><i class="inline-block h-0 w-3.5 border-t-2" style="border-color: var(--series-1)"></i>Fan outlet: air into the duct</div>
+        <div class="flex items-center gap-1.5"><i class="inline-block h-0 w-3.5 border-t-2" style="border-color: var(--series-2)"></i>Duct outlet, and where it aims on the bed</div>
+        <div class="flex items-center gap-1.5"><i class="inline-block h-0 w-3.5 border-t-2" style="border-color: var(--muted-foreground)"></i>Air solved for</div>
+        {#if app.cfdReport.seals?.length}<div class="flex items-center gap-1.5"><i class="inline-block h-0 w-3.5 border-t-2" style="border-color: var(--role-fastener)"></i>Seal (closed by hand)</div>{/if}
+      </div>
     {/if}
     {#if app.tab === 'setup' && legend.length}
       <div class="bg-card/85 pointer-events-none absolute bottom-2.5 left-2.5 flex flex-col gap-1 rounded-md px-2.5 py-2 text-xs backdrop-blur-sm">

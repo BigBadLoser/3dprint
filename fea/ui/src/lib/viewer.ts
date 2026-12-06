@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { api, apiBuffer } from './api';
 import { b64 } from './format';
-import type { Geometry, MeshPayload, Part, Results, Summary } from './types';
+import type { CfdReport, Geometry, MeshPayload, Part, Results, Summary, Vec3 } from './types';
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const color = (name: string, fallback = '#888') => new THREE.Color(css(name) || fallback);
@@ -29,10 +29,12 @@ export class Viewer {
   setupGroup = new THREE.Group();
   resultGroup = new THREE.Group();
   overlay = new THREE.Group();
+  /** airflow tab: fan outlets, duct outlets with where they aim, the solved box */
+  cfdGroup = new THREE.Group();
   partMeshes = new Map<number, THREE.Mesh>();
   geometryFor: string | null = null;
   partGeom = new Map<number, { v: Float32Array; t: Uint32Array }>();
-  tab: 'setup' | 'results' = 'setup';
+  tab: 'setup' | 'results' | 'cfd' = 'setup';
   playing = true;
   amp = 1;
   anim: { mesh: THREE.Mesh | null; base: Float32Array | null; shape: Float32Array | null; rigid: RigidMesh[]; t0: number; max: number; mode: number } =
@@ -62,7 +64,7 @@ export class Viewer {
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x555560, 2.2));
     const sun = new THREE.DirectionalLight(0xffffff, 1.6);
     this.camera.add(sun); sun.position.set(0.4, 0.6, 1);
-    this.scene.add(this.camera, this.setupGroup, this.resultGroup, this.overlay);
+    this.scene.add(this.camera, this.setupGroup, this.resultGroup, this.overlay, this.cfdGroup);
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(el);
     this.renderer.domElement.addEventListener('click', this.pick);
@@ -75,7 +77,7 @@ export class Viewer {
     this.repaintObserver.disconnect();
     this.mq.removeEventListener('change', this.paint);
     this.renderer.domElement.removeEventListener('click', this.pick);
-    clearGroup(this.setupGroup); clearGroup(this.resultGroup); clearGroup(this.overlay);
+    clearGroup(this.setupGroup); clearGroup(this.resultGroup); clearGroup(this.overlay); clearGroup(this.cfdGroup);
     this.controls.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
@@ -96,10 +98,73 @@ export class Viewer {
     this.camera.updateProjectionMatrix();
   }
 
-  setTab(tab: 'setup' | 'results') {
+  setTab(tab: 'setup' | 'results' | 'cfd') {
     this.tab = tab;
-    this.setupGroup.visible = this.overlay.visible = tab === 'setup';
+    this.setupGroup.visible = tab !== 'results';
+    this.overlay.visible = tab === 'setup';
+    this.cfdGroup.visible = tab === 'cfd';
     this.resultGroup.visible = tab === 'results';
+    this.seeThrough(tab === 'cfd');
+  }
+
+  /** parts faded in the airflow tab, so the fans, outlets and arrows inside show */
+  private seeThrough(on: boolean) {
+    for (const m of this.partMeshes.values()) {
+      const mat = m.material as THREE.MeshStandardMaterial, ghost = m.userData.part.role === 'ignore';
+      mat.transparent = on || ghost;
+      mat.opacity = ghost ? 0.12 : on ? 0.28 : 1;
+      mat.depthWrite = !(on || ghost);
+      mat.needsUpdate = true;
+    }
+  }
+
+  /** Fan outlets (arrows into the duct), duct outlets (arrows out, a line to where they meet the bed), the solved box and seals. */
+  buildCfd(rep: CfdReport | null) {
+    clearGroup(this.cfdGroup);
+    if (!rep) return;
+    const V = (p: number[]) => new THREE.Vector3(p[0], p[1], p[2]);
+    const onTop = (o: THREE.Object3D) => {
+      o.traverse((c) => {
+        const m = (c as THREE.Mesh).material as THREE.Material | undefined;
+        if (m) { m.depthTest = false; m.transparent = true; }
+        c.renderOrder = 12;
+      });
+      this.cfdGroup.add(o);
+    };
+    const arrow = (from: number[], dir: number[], len: number, c: THREE.Color) =>
+      onTop(new THREE.ArrowHelper(V(dir).normalize(), V(from), len, c, Math.min(4, len * 0.35), Math.min(2.6, len * 0.22)));
+    const fanC = color('--series-1'), outC = color('--series-2'), boxC = color('--muted-foreground', '#888'), sealC = color('--role-fastener');
+    for (const f of rep.fans) arrow(f.centre, f.normal, 12, fanC);
+    for (const o of rep.outlets) {
+      const len = Math.max(4, Math.min(12, Math.sqrt(o.area_mm2) * 1.5));
+      arrow(o.centre, o.normal, len, outC);
+      if (o.aim.every((x) => x != null)) {
+        // a shallow outlet aims far away: draw at most 40 mm of the line
+        const a = V(o.centre), b = V(o.aim as number[]), far = a.distanceTo(b) > 40;
+        if (far) b.copy(a).add(V(o.normal).normalize().multiplyScalar(40));
+        const g = new THREE.BufferGeometry().setFromPoints([a, b]);
+        const l = new THREE.Line(g, new THREE.LineDashedMaterial({ color: outC, dashSize: 1.5, gapSize: 1 }));
+        l.computeLineDistances();
+        onTop(l);
+        if (!far) {
+          const dot = new THREE.Mesh(new THREE.SphereGeometry(0.8, 10, 8), new THREE.MeshBasicMaterial({ color: outC }));
+          dot.position.copy(b);
+          onTop(dot);
+        }
+      }
+    }
+    const box = (c: Vec3[], col: THREE.Color) => {
+      // corners ordered x, y, z with z fastest: edges join corners one index bit apart
+      const pts: THREE.Vector3[] = [];
+      for (let i = 0; i < 8; i++) for (const b of [1, 2, 4]) if (!(i & b)) pts.push(V(c[i]), V(c[i | b]));
+      onTop(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: col, opacity: 0.8 })));
+    };
+    if (rep.box_corners?.length === 8) box(rep.box_corners, boxC);
+    for (const [lo, hi] of rep.seals || []) {
+      const c: Vec3[] = [];
+      for (const x of [lo[0], hi[0]]) for (const y of [lo[1], hi[1]]) for (const z of [lo[2], hi[2]]) c.push([x, y, z]);
+      box(c, sealC);
+    }
   }
 
   clear() {
@@ -168,6 +233,7 @@ export class Viewer {
     }
     if (s.sensor?.point) marker(new THREE.BoxGeometry(3.2, 3.2, 3.2), s.sensor.point, color('--marker-sensor', '#a347e0'));
     if (reframe && !box.isEmpty()) this.frame(box);
+    this.seeThrough(this.tab === 'cfd');
   }
 
   select(id: number | null) {
@@ -177,7 +243,7 @@ export class Viewer {
   }
 
   private pick = (ev: MouseEvent) => {
-    if (this.tab !== 'setup') return;
+    if (this.tab === 'results') return;
     const r = this.renderer.domElement.getBoundingClientRect();
     const ray = new THREE.Raycaster();
     ray.setFromCamera(new THREE.Vector2(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1), this.camera);

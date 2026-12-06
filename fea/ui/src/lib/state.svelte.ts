@@ -1,8 +1,8 @@
 import { toast } from 'svelte-sonner';
 import { api } from './api';
-import type { Fit, Profile, Project, Results, Setup, Status, Summary, Role } from './types';
+import type { CfdReport, CfdResults, Fit, Profile, Project, Results, Setup, Status, Summary, Role } from './types';
 
-export type Tab = 'setup' | 'results';
+export type Tab = 'setup' | 'results' | 'cfd';
 export type Where = 'nozzle' | 'sensor';
 
 class AppState {
@@ -14,6 +14,11 @@ class AppState {
   setup = $state<Setup | null>(null);
   results = $state.raw<Results | null>(null);
   compare = $state.raw<Results | null>(null);
+  cfdReport = $state.raw<CfdReport | null>(null);
+  cfdResults = $state.raw<CfdResults | null>(null);
+  compareCfd = $state.raw<CfdResults | null>(null);
+  /** which of the two nozzle planes the airflow maps show */
+  plane = $state(0);
   status = $state<Status | null>(null);
   fit = $state.raw<Fit | null>(null);
   profile = $state.raw<Profile>({});
@@ -49,11 +54,13 @@ class AppState {
 
   async open(id: string) {
     this.id = id;
+    const keepTab = this.tab === 'cfd';
     this.summary = null; this.setup = null; this.results = null; this.fit = null;
-    this.selected = null; this.mode = 0; this.lastState = null; this.tab = 'setup';
+    this.cfdReport = null; this.cfdResults = null;
+    this.selected = null; this.mode = 0; this.lastState = null; this.tab = keepTab ? 'cfd' : 'setup';
     this.status = this.project?.status ?? null;
     this.where = { x: null, y: null };
-    if (this.compareId === id) { this.compareId = null; this.compare = null; }
+    if (this.compareId === id) { this.compareId = null; this.compare = null; this.compareCfd = null; }
     localStorage.setItem('tfea-project', id);
     await this.load(true).catch((e) => toast.error(e.message));
     await this.poll();
@@ -69,13 +76,32 @@ class AppState {
     if (id !== this.id) return;
     this.summary = summary; this.setup = setup; this.results = results;
     this.fit = await api<Fit | null>(`projects/${id}/fit`).catch(() => null);
+    await this.loadCfd();
     if (results && this.mode >= results.modes.length) this.mode = 0;
     if (reframe) this.reframe++;
   }
 
+  /** the airflow setup report and results (the operating point follows the fan settings) */
+  async loadCfd() {
+    const id = this.id;
+    if (!id) return;
+    const c = this.projects.find((p) => p.id === id)?.cfd;
+    const [rep, res] = await Promise.all([
+      c?.report === false ? null : api<CfdReport>(`projects/${id}/cfd/report`).catch(() => null),
+      c?.results === false ? null : api<CfdResults>(`projects/${id}/cfd/results`).catch(() => null),
+    ]);
+    if (id !== this.id) return;
+    this.cfdReport = rep; this.cfdResults = res;
+  }
+
   async setCompare(id: string | null) {
     this.compareId = id;
-    this.compare = id ? await api<Results>(`projects/${id}/results`).catch(() => null) : null;
+    const [res, cfd] = id ? await Promise.all([
+      api<Results>(`projects/${id}/results`).catch(() => null),
+      api<CfdResults>(`projects/${id}/cfd/results`).catch(() => null),
+    ]) : [null, null];
+    if (id !== this.compareId) return;
+    this.compare = res; this.compareCfd = cfd;
   }
 
   async poll() {
@@ -94,6 +120,7 @@ class AppState {
     if (finished && st.state !== 'running') {
       await this.load(st.job === 'ingest').catch((e) => toast.error(e.message));
       if (st.state === 'done' && st.job === 'run') this.tab = 'results';
+      if (st.job === 'cfd' || st.job === 'cfd_setup') this.tab = 'cfd';
     }
     this.status = st;
     if (st.state === 'running') this.timer = setTimeout(() => this.poll(), 1000);
@@ -129,6 +156,27 @@ class AppState {
   /** bring results up to date when that needs no new mesh */
   update() { return this.job('update'); }
   runFit() { return this.job('fit'); }
+  /** airflow: the setup alone (seconds), or the whole solve */
+  runCfd(full: boolean) { return this.job(full ? 'cfd/run' : 'cfd/setup'); }
+
+  async cancel() {
+    try {
+      const p = await api<Project>(`projects/${this.id}/cancel`, { method: 'POST' });
+      this.status = p.status;
+      this.lastState = 'running';
+      await this.poll();
+    } catch (e) { toast.error((e as Error).message); }
+  }
+
+  /** save airflow settings; they need no refresh of the FEA setup, but the server reads the whole setup */
+  async saveCfdParams(values: Record<string, unknown>) {
+    const p = this.setup?.params;
+    if (!p) return false;
+    Object.assign(p, values);
+    const ok = await this.saveSetup();
+    if (ok) await this.loadCfd();
+    return ok;
+  }
 
   async discardFit() {
     this.fit = null;
@@ -184,7 +232,7 @@ class AppState {
       await api(`projects/${p.id}`, { method: 'DELETE' });
     } catch (e) { toast.error((e as Error).message); return; }
     this.projects = this.projects.filter((x) => x.id !== p.id);
-    if (this.compareId === p.id) { this.compareId = null; this.compare = null; }
+    if (this.compareId === p.id) { this.compareId = null; this.compare = null; this.compareCfd = null; }
     this.id = null; this.summary = null; this.setup = null; this.results = null; this.status = null;
     if (this.projects.length) await this.open(this.projects[0].id);
   }
