@@ -263,9 +263,6 @@ def solve(d: str, parts, roles, setup: dict, nozzle_cad, progress=lambda m: None
     from .mesh import voxel_polymesh
     t0 = time.time()
     out = os.path.join(d, "cfd")
-    for f in ("solved.json",):
-        if os.path.exists(os.path.join(out, f)):
-            os.remove(os.path.join(out, f))
     dom, rep = write_setup(d, parts, roles, setup, nozzle_cad, progress)
     if find_openfoam() is None:
         raise RuntimeError("OpenFOAM is not installed, so the flow cannot be solved. The setup report (fans, "
