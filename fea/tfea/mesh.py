@@ -292,13 +292,18 @@ def mesh_repaired(brep: str, size: float, threads: int = 0, go=lambda: True):
     """Mesh a solid whose CAD faces overlap: skin first, clean it, then fill.
 
     Tried at finer and finer settings, because a coarse skin over thin
-    features can cut through itself. `go` says whether to make each attempt.
+    features can cut through itself. The first two are as coarse as an
+    ordinary part's mesh: a fine skin makes a part several times bigger than
+    its neighbours for no gain. `go` says whether to make each attempt: true
+    to make it, None if it crashed the mesher before, false if it was made
+    before and did not.
     """
     err = None
-    for sz, mn, curv in ((size, size / 5, 6), (size, size / 5, 12), (size * 0.75, size / 8, 8),
-                         (size * 0.75, size / 10, 16)):
-        if not go():
+    for sz, mn, curv in ((size, size / 3, 4), (size, size / 2, 3), (size, size / 5, 6), (size, size / 5, 12),
+                         (size * 0.75, size / 8, 8), (size * 0.75, size / 10, 16)):
+        if go() is None:              # the skin itself crashed the mesher last time
             continue
+        # a skin made before is made again: one of its fills crashed, the rest are still untried
         _start_gmsh(threads)
         try:
             xyz, tris = _surface_mesh(brep, sz, mn, curv)
@@ -389,7 +394,7 @@ if __name__ == "__main__":
         global _n
         _n += 1
         if _n <= int(_done):
-            return False
+            return None if _n == int(_done) else False
         with open(_mark, "w") as _f:
             _f.write(str(_n))
         return True
