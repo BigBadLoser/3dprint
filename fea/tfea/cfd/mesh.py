@@ -239,6 +239,10 @@ def gmsh_polymesh(box_lo, box_hi, solids: list, inlets: list, h_wall: float, h_f
     rectangles lying on solid faces; a boundary surface whose centre lies in
     one becomes inlet<k>. `hot`: indices into `solids` whose surfaces are the
     hotend patch. Cells are `h_wall` at the walls, growing to `h_far`.
+
+    For previews only: on tetrahedra the solver overstates wall friction (a
+    laminar pipe reads 27 % too much pressure drop at any cell size), where
+    hexes are within 2 %.
     """
     import gmsh
     from ..mesh import _start_gmsh

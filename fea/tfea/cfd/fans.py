@@ -34,6 +34,12 @@ FANS: dict[str, dict] = {
                   "two assumed (dp = p0 (1 - (Q/Q0)^1.6)). Unbranded 5015s vary widely: enter the curve of "
                   "the fan you use if you have it.",
     },
+    "4010 blower": {
+        "curve": _curve(3.0 * CFM, 0.564 * INH2O),
+        "source": "Delta BFB0412HHA (40x40x10 mm, 12 V, 8500 rpm): 3.0 CFM free delivery, 0.564 inH2O "
+                  "(140.5 Pa) shut-off, from the table in Delta's BFB 40x40x10 data sheet as distributors "
+                  "list it. Curve between the two assumed, as for the 5015.",
+    },
 }
 DEFAULT_FAN = "5015 blower"
 
