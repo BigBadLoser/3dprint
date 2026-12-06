@@ -332,6 +332,7 @@ class Domain:
     outlets: list[Outlet]
     hot: np.ndarray                    # hotend solid cells
     notes: list[str] = field(default_factory=list)
+    inlet_area: list = field(default_factory=list)   # mm^2 of voxel faces each fan blows through
 
     @property
     def fluid(self) -> np.ndarray:
@@ -349,7 +350,7 @@ class Domain:
                 "fluid_cm3": round(float(self.fluid.sum()) * cell, 2),
                 "duct_cm3": round(float(self.duct.sum()) * cell, 2),
                 "fans": [p.to_json() for p in self.ports],
-                "inlet_area_mm2": [round(float(m.sum()) * self.grid.h ** 2 / 1.5, 1) for m in self.inlets],
+                "inlet_area_mm2": [round(a, 1) for a in self.inlet_area],
                 "outlets": [o.to_json() for o in self.outlets], "notes": self.notes}
 
 
@@ -600,7 +601,12 @@ def build_domain(bodies: list[Body], nozzle, h: float = 0.5, margin: float = 15.
     label = relabel[label]
     if leak:
         notes.append(f"{leak:.1f} mm^2 of small openings in the duct (each under {min_outlet:g} mm^2) counted as leaks")
-    dom = Domain(grid, frame, nozzle, bed_z, label, inlets, ports, kept, hot, notes)
+    area = []
+    for p, m in zip(ports, inlets):
+        blk = fan_block(p, grid)
+        area.append(sum(float((m & _shifted(blk, e * s, False)).sum()) for e in np.eye(3, dtype=int)
+                        for s in (1, -1)) * h * h)
+    dom = Domain(grid, frame, nozzle, bed_z, label, inlets, ports, kept, hot, notes, area)
     d = dom.duct
     if d.any() and (d[0].any() or d[-1].any() or d[:, 0].any() or d[:, -1].any() or d[:, :, -1].any()):
         notes.append("the duct reaches the box's side: widen the box (margin) or the duct is misread")

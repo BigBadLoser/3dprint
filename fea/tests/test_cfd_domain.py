@@ -109,3 +109,9 @@ def test_duct_and_outlets():
         assert o.area == pytest.approx(18.0, rel=0.25)
         assert abs(abs(o.centre[0]) - 4.5) < 1.0
     assert dom.hot.sum() * 0.125 == pytest.approx(4 * 4 * 14.5, rel=0.1)
+
+
+def test_inlet_area_matches_the_duct_mouth():
+    bodies, noz = toolhead()
+    dom = build_domain(bodies, noz, h=0.5, margin=10.0)
+    assert dom.inlet_area[0] == pytest.approx(18 * 8, rel=0.1)
