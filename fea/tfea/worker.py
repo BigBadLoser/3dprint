@@ -1,4 +1,4 @@
-"""Background jobs for one project directory. Run as: python -m tfea.worker <ingest|refresh|run|fit> <dir>
+"""Background jobs for one project directory. Run as: python -m tfea.worker <ingest|refresh|run|fit|cfd_setup|cfd> <dir>
 
 Jobs run in their own process so a crash in the CAD kernel or mesher cannot
 take the server down. Progress is reported through <dir>/status.json.
@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import signal
 import sys
 import time
 import traceback
@@ -77,6 +78,8 @@ def _refresh(d: str, parts, status) -> None:
 
 def main(job: str, d: str) -> None:
     status = Status(d, job)
+    # cancelling sends SIGTERM: unwind, so a running solver is stopped with us
+    signal.signal(signal.SIGTERM, lambda *a: sys.exit(143))
     try:
         from .cad import load_parts, load_step, save_parts
         from .pipeline import analyze, auto_setup
@@ -100,6 +103,17 @@ def main(job: str, d: str) -> None:
             setup = _read_json(os.path.join(d, "setup.json"))
             analyze(parts, setup, os.path.join(d, "run"), cache_dir=_cache(d), progress=status,
                     profile=_profile(d))
+        elif job in ("cfd_setup", "cfd"):
+            from .cfd import job as cfd
+            from .pipeline import _roles
+            status("loading geometry")
+            parts = load_parts(cache)
+            setup = _read_json(os.path.join(d, "setup.json"))
+            summary = _read_json(os.path.join(d, "summary.json"))
+            if not setup or not summary:
+                raise ValueError("the assembly has not been read yet")
+            run = cfd.write_setup if job == "cfd_setup" else cfd.solve
+            run(d, parts, _roles(setup), setup, summary["nozzle"], status)
         elif job == "fit":
             from .fit import fit
             from .pipeline import Rig

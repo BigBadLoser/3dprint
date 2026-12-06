@@ -48,6 +48,18 @@ DEFAULT_PARAMS = {
     "damping": 0.1,            # modal damping ratio (what Klipper assumes; measured printers come out near it)
     "damping_y": None,         # damping ratio when shaken in gantry travel; None: the same
     "f_max": 300.0,            # Hz
+    # airflow (CFD) of the part-cooling duct; none of these touch the FEA
+    "cfd_cell_mm": 0.5,        # voxel size: a 2 mm outlet slot wants at least 4 cells across
+    "cfd_bed_gap": 0.2,        # mm from the nozzle tip down to the bed (a first layer's height)
+    "cfd_fans": None,          # fan type per blower, in the order found; None or a None entry: by its size
+    "cfd_fan_speed": 1.0,      # fraction of full speed (fan laws: flow ~ speed, pressure ~ speed^2)
+    "cfd_box": None,           # [[x, y, z], [x, y, z]] CAD mm: the air solved for; None: around the duct
+    "cfd_margin": 5.0,         # mm of open air kept around the duct and the nozzle when the box is automatic
+    "cfd_seals": [],           # [[lo], [hi]] CAD mm boxes that close a path the duct finder got wrong
+    "cfd_leak_r": 1.0,         # mm: gaps narrower than twice this do not join a cavity to the duct
+    "cfd_iterations": 500,     # solver iterations per flow (fewer when it converges first)
+    "cfd_turbulent": True,     # k-omega SST; False: laminar
+    "cfd_max_cells": 600000,   # above this the cells are made coarser, so a run takes about an hour, not a day
 }
 
 
@@ -62,6 +74,21 @@ PROFILE_PARAMS = ("belt_width", "belt_motors", "k_motor", "k_rack", "k_belt", "k
                   "k_rail_roll", "k_beam_end", "beam_span",
                   "gantry_extra_mass_g", "damping", "damping_y", "printed_E", "joint_stiffness")
 BASE_EXTRA_MODES = 12    # clamped modes kept beyond the number of modes asked for
+
+
+# Airflow settings: a change needs a new airflow setup (domain and mesh), a new
+# solve, or only a new operating point from the solves already done.
+CFD_SETUP_PARAMS = ("cfd_cell_mm", "cfd_bed_gap", "cfd_box", "cfd_margin", "cfd_seals", "cfd_leak_r", "cfd_max_cells")
+CFD_SOLVE_PARAMS = ("cfd_iterations", "cfd_turbulent")
+CFD_FAST_PARAMS = ("cfd_fans", "cfd_fan_speed")
+
+
+def _no_cfd(setup: dict) -> dict:
+    """The setup as the FEA sees it: airflow settings do not make its results stale."""
+    params = setup.get("params", {})
+    if not any(k.startswith("cfd_") for k in params):
+        return setup
+    return {**setup, "params": {k: v for k, v in params.items() if not k.startswith("cfd_")}}
 
 
 def _canon(v):
@@ -81,12 +108,32 @@ def base_key(setup: dict) -> str:
     """Changes exactly when the slow part of the analysis has to be redone."""
     # an empty value means the same as leaving the setting out
     slow = {k: v for k, v in {**DEFAULT_PARAMS, **setup.get("params", {})}.items()
-            if k not in FAST_PARAMS and v is not None}
+            if k not in FAST_PARAMS and v is not None and not k.startswith("cfd_")}
     blob = json.dumps(_canon({"roles": setup.get("roles"), "params": slow, "v": 2}), sort_keys=True)
     return hashlib.sha1(blob.encode()).hexdigest()
 
 
 def full_key(setup: dict, profile: dict | None) -> str:
     """Changes whenever the results would."""
-    blob = json.dumps(_canon({"setup": setup, "profile": profile or {}, "v": 1}), sort_keys=True)
+    blob = json.dumps(_canon({"setup": _no_cfd(setup), "profile": profile or {}, "v": 1}), sort_keys=True)
+    return hashlib.sha1(blob.encode()).hexdigest()
+
+
+def cfd_params(setup: dict) -> dict:
+    p = {k: v for k, v in DEFAULT_PARAMS.items() if k.startswith("cfd_")}
+    p.update({k: v for k, v in setup.get("params", {}).items() if k.startswith("cfd_") and v is not None})
+    return p
+
+
+def cfd_key(setup: dict, solve: bool = False) -> str:
+    """Changes when the airflow setup (or, with `solve`, the solved flow) has to be redone.
+
+    Roles, nozzle and up decide the domain; fan type and speed only move the
+    operating point along curves already solved, so they are in neither key.
+    """
+    p = cfd_params(setup)
+    keys = CFD_SETUP_PARAMS + (CFD_SOLVE_PARAMS if solve else ())
+    own = setup.get("params", {})
+    blob = json.dumps(_canon({"roles": setup.get("roles"), "nozzle": own.get("nozzle"), "up": own.get("up"),
+                              "params": {k: p.get(k) for k in keys}, "v": 1}), sort_keys=True)
     return hashlib.sha1(blob.encode()).hexdigest()

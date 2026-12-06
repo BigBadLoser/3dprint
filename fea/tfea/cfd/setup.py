@@ -35,18 +35,29 @@ def find_domain(parts: list[Part], roles: dict[int, Role], nozzle, up=(0, 0, 1),
     return build_domain(bodies, frame @ np.asarray(nozzle, dtype=float), frame=frame, **kw), bodies
 
 
-def write_report(dom: Domain, path: str, fan: str = DEFAULT_FAN) -> dict:
-    """The domain's findings as JSON for the UI, in CAD coordinates."""
+def fan_type(port) -> str:
+    """The stock fan a blower of this size most likely is: 5015 (51 mm square) or 4010 (40 mm)."""
+    side = max(port.box_hi[:2] - port.box_lo[:2])
+    return "5015 blower" if side >= 45.0 else "4010 blower"
+
+
+def write_report(dom: Domain, path: str, fan: str | list = DEFAULT_FAN, extra: dict | None = None) -> dict:
+    """The domain's findings as JSON for the UI, in CAD coordinates. `fan`: one type for all, or one per blower."""
     rep = dom.report()
     R = dom.frame
-    for f in rep["fans"]:
+    types = fan if isinstance(fan, list) else [fan] * len(rep["fans"])
+    for f, port, t in zip(rep["fans"], dom.ports, types):
         for k in ("centre", "normal", "axis"):
             f[k] = (np.array(f[k]) @ R).round(4).tolist()
+        f["size_mm"] = (port.box_hi - port.box_lo).round(1).tolist()
+        f["type"], f["type_auto"] = t, fan_type(port)
+    fan = types[0] if types else DEFAULT_FAN
     for o in rep["outlets"]:
         for k in ("centre", "normal", "aim"):
             o[k] = (np.array(o[k]) @ R).round(3).tolist()
     rep["frame"] = R.tolist()
     rep["fan_curve"] = {"name": fan, "curve": FANS[fan]["curve"].tolist(), "source": FANS[fan]["source"]}
+    rep.update(extra or {})
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     rep = _no_nan(rep)
     with open(path, "w") as f:

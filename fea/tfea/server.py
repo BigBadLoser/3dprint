@@ -8,6 +8,7 @@ import mimetypes
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -17,7 +18,7 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
-from .params import PROFILE_PARAMS, base_key, full_key
+from .params import PROFILE_PARAMS, base_key, cfd_key, full_key
 
 WEB = os.path.join(os.path.dirname(__file__), "web")
 DATA = os.path.expanduser(os.environ.get("TFEA_DATA", "~/.tfea"))
@@ -61,8 +62,36 @@ def _start(pid: str, job: str) -> None:
     with open(os.path.join(d, "status.json"), "w") as f:
         json.dump({"job": job, "state": "running", "message": "starting", "elapsed_s": 0, "log": []}, f)
     log = open(os.path.join(d, "worker.log"), "a")
+    # its own process group, so cancelling also stops the solvers it started
     JOBS[pid] = subprocess.Popen([sys.executable, "-m", "tfea.worker", job, d], stdout=log, stderr=log,
-                                 cwd=os.path.dirname(os.path.dirname(__file__)))
+                                 cwd=os.path.dirname(os.path.dirname(__file__)), start_new_session=True)
+
+
+def _stop(proc: subprocess.Popen) -> None:
+    """End a job and everything it started (mpirun, the solver ranks)."""
+    for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            return
+        try:
+            proc.wait(wait)
+            os.killpg(proc.pid, 0)          # children may outlive the worker for a moment
+        except subprocess.TimeoutExpired:
+            continue
+        except ProcessLookupError:
+            return
+        time.sleep(1)
+
+
+def _cfd(d: str) -> dict:
+    """What airflow work the project has, and whether it still matches the setup."""
+    rep = _read(os.path.join(d, "cfd", "cfd.json"))
+    solved = _read(os.path.join(d, "cfd", "solved.json"))
+    setup = _read(os.path.join(d, "setup.json")) or {}
+    return {"report": rep is not None, "results": solved is not None,
+            "report_stale": bool(rep) and rep.get("key") != cfd_key(setup),
+            "results_stale": bool(solved) and solved.get("key") != cfd_key(setup, solve=True)}
 
 
 def _profile() -> dict:
@@ -84,7 +113,7 @@ def _project(pid: str) -> dict:
     meta = _read(os.path.join(d, "meta.json"), {})
     res = _read(os.path.join(d, "run", "results.json"))
     return {"id": pid, **meta, "status": _status(pid),
-            "has_results": res is not None,
+            "has_results": res is not None, "cfd": _cfd(d),
             "stale": _stale(d, res),
             "headline": None if res is None else {
                 "mass_g": res["mass_g"], "modes_hz": [m["freq_hz"] for m in res["modes"][:6]]}}
@@ -203,7 +232,7 @@ class Handler(BaseHTTPRequestHandler):
                     if method == "DELETE":
                         proc = JOBS.pop(pid, None)
                         if proc is not None and proc.poll() is None:
-                            proc.kill()
+                            _stop(proc)
                         shutil.rmtree(d)
                         return self._json({"ok": True})
                     if method == "PATCH":
@@ -260,6 +289,42 @@ class Handler(BaseHTTPRequestHandler):
                     # bring results up to date after a change that needs no new mesh
                     _start(pid, "refresh")
                     return self._json(_project(pid))
+                if rest == ["cancel"] and method == "POST":
+                    proc = JOBS.get(pid)
+                    if proc is None or proc.poll() is not None:
+                        return self._json({"error": "nothing is running for this project"}, 400)
+                    _stop(proc)
+                    st = _read(os.path.join(d, "status.json"), {})
+                    with open(os.path.join(d, "status.json"), "w") as f:
+                        json.dump({**st, "state": "error", "message": "cancelled", "error": "cancelled"}, f)
+                    return self._json(_project(pid))
+                if rest == ["cfd", "setup"] and method == "POST":
+                    # domain, fans and outlets only: seconds, to check before solving
+                    _start(pid, "cfd_setup")
+                    return self._json(_project(pid))
+                if rest == ["cfd", "run"] and method == "POST":
+                    _start(pid, "cfd")
+                    return self._json(_project(pid))
+                if rest == ["cfd", "report"]:
+                    rep = _read(os.path.join(d, "cfd", "cfd.json"))
+                    if not rep:
+                        return self._json({"error": "no airflow setup yet"}, 404)
+                    rep["stale"] = _cfd(d)["report_stale"]
+                    return self._json(rep)
+                if rest == ["cfd", "results"]:
+                    from .cfd.job import operating
+                    from .cfd.setup import _no_nan
+                    solved = _read(os.path.join(d, "cfd", "solved.json"))
+                    rep = _read(os.path.join(d, "cfd", "cfd.json"))
+                    if not solved or not rep:
+                        return self._json({"error": "no airflow results yet"}, 404)
+                    try:
+                        # fan type and speed are applied here, so changing them needs no new solve
+                        out = operating(solved, rep, _read(os.path.join(d, "setup.json")) or {})
+                    except (KeyError, IndexError, ValueError, StopIteration):
+                        return self._json({"error": "the airflow results no longer match the setup: run again"}, 409)
+                    out["stale"] = _cfd(d)["results_stale"]
+                    return self._json(_no_nan(out))
                 if rest == ["mesh"]:
                     return self._json(_mesh_payload(d))
                 if len(rest) == 2 and rest[0] == "mode":
