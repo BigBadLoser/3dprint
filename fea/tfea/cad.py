@@ -174,8 +174,28 @@ def save_parts(parts: list[Part], path: str) -> None:
         pickle.dump(meta, f)
 
 
-def load_parts(path: str) -> list[Part]:
+# What save_parts writes: dicts of plain values and numpy arrays. Project folders
+# can come from elsewhere, so the loader refuses anything else a pickle could name.
+_PICKLE_OK = {("numpy._core.multiarray", "_reconstruct"), ("numpy.core.multiarray", "_reconstruct"),
+              ("numpy", "ndarray"), ("numpy", "dtype")}
+
+
+def _unpickle(f):
     import pickle
+
+    class Restricted(pickle.Unpickler):
+        def find_class(self, module, name):
+            if (module, name) not in _PICKLE_OK:
+                raise pickle.UnpicklingError(f"cached parts refer to {module}.{name}, which a parts cache never holds")
+            return super().find_class(module, name)
+    meta = Restricted(f).load()
+    fields = set(Part.__dataclass_fields__) - {"shape"}
+    if not isinstance(meta, list) or not all(isinstance(m, dict) and set(m) <= fields for m in meta):
+        raise ValueError("cached parts index is malformed")
+    return meta
+
+
+def load_parts(path: str) -> list[Part]:
     from OCP.BRep import BRep_Builder
     from OCP.BRepTools import BRepTools
     from OCP.TopoDS import TopoDS_Iterator
@@ -184,7 +204,7 @@ def load_parts(path: str) -> list[Part]:
     if not BRepTools.Read_s(comp, path + ".brep", BRep_Builder()):
         raise ValueError(f"could not read cached geometry: {path}.brep")
     with open(path + ".pkl", "rb") as f:
-        meta = pickle.load(f)
+        meta = _unpickle(f)
     shapes = []
     it = TopoDS_Iterator(comp)
     while it.More():
