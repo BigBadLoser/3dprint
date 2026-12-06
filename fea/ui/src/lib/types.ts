@@ -88,6 +88,7 @@ export interface Mode {
   nozzle: Vec3;
   nozzle_dir: { along_rail: number; across_rail: number; third: number };
   energy: Record<string, number>;
+  participation: Vec3;
   sensor?: Vec3;
 }
 

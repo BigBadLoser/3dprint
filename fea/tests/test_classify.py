@@ -1,5 +1,6 @@
 """Name-based classification on part names and paths taken from real toolhead CAD."""
 import numpy as np
+import pytest
 
 from tfea.cad import Part, _clean
 from tfea.classify import classify, part_mass_g
@@ -99,3 +100,19 @@ def test_mcmaster_numbers_are_screws_and_a_probe_is_weight():
     assert role(probe, "BeaconG_LP001", (18, 19, 20), volume=5020) == ("mass", "probe")
     assert role(["chariot_assembly", "Printed_Parts", "Probe_Mounts"], "[a]_probe_mount_eddy_current",
                 (52, 19, 15), volume=5520)[0] == "mesh"
+
+
+def test_belts_hold_the_toolhead_at_its_clamps():
+    from types import SimpleNamespace
+
+    from tfea.classify import Role
+    from tfea.pipeline import find_belt_point
+    frame = SimpleNamespace(origin=np.array([0.0, 40.0, 50.0]), axis=np.array([1.0, 0.0, 0.0]))
+    a = part(0, [], "[a]_belt_clip", (10, 6, 8))
+    a.bbox = np.array([[-20.0, 30.0, 54.0], [-10.0, 36.0, 62.0]])
+    b = part(1, [], "[a]_belt_clip", (10, 6, 8))
+    b.bbox = np.array([[12.0, 30.0, 54.0], [22.0, 36.0, 62.0]])
+    c = part(2, [], "shroud", (60, 30, 90))
+    roles = {i: Role("mesh") for i in range(3)}
+    assert find_belt_point([a, b, c], roles, frame) == pytest.approx([0.0, 33.0, 58.0])   # level with the rail block along X
+    assert find_belt_point([c], roles, frame) is None

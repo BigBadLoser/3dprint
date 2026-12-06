@@ -4,7 +4,7 @@
   import { Button } from '$lib/components/ui/button';
 
   const fit = $derived(app.fit);
-  const UNIT: Record<string, string> = { k_belt: 'N/mm', k_belt_y: 'N/mm', k_rail: 'N/mm', k_nod: 'N·mm/rad', printed_E: 'MPa', damping: '', joint_stiffness: '×' };
+  const UNIT: Record<string, string> = { k_belt: 'N/mm', k_belt_y: 'N/mm', k_rail: 'N/mm', k_nod: 'N·mm/rad', printed_E: 'MPa', damping: '', damping_y: '', joint_stiffness: '×' };
   const val = (v: number) => (v < 1 ? fmt(v, 3) : v < 100 ? fmt(v, 1) : Math.round(v).toLocaleString());
   // typical difference between the two curves, as a percentage of the model's value
   const pct = (e: number) => `${Math.round((Math.exp(e) - 1) * 100)} %`;

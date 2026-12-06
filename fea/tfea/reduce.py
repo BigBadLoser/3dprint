@@ -195,6 +195,11 @@ def solve(base: Base, springs: list[Spring], gantry=None, printed_scale: float =
     has_joints = base.joint_S.size > 0
     if has_joints and joint_scale != 1.0:
         K[6 + ng:, 6 + ng:] += (joint_scale - 1.0) * base.KJ
+        # Softer joints are worked out by taking stiffness away from what was
+        # solved; far enough from there, nothing sensible is left.
+        if joint_scale < 1.0 and np.linalg.eigvalsh(K[6 + ng:, 6 + ng:])[0] <= 1e-9 * lam.max():
+            raise ValueError(f"screw joints {joint_scale:.2g} times as stiff as analysed is too far for a quick "
+                             f"update: run the analysis again with this joint stiffness")
 
     centers = {"carriage": (0, base.center)}
     if gantry is not None:

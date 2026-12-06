@@ -156,12 +156,36 @@ def detect_features(parts: list[Part], setup: dict) -> dict:
             warnings.append("no hotend recognised: using the lowest point of the assembly as the nozzle")
     return {"roles": roles, "fasteners": fasteners, "frame": frame,
             "nozzle": np.array(nozzle, dtype=float), "warnings": warnings,
+            "belt_point": find_belt_point(parts, roles, frame),
             "sensor": find_sensor(parts, roles, setup["params"].get("sensor_point"))}
 
 
 _BOARD = re.compile(r"toolboard|tool ?head ?board|\bebb\b|\bsht-?\d|nitehawk|\bnh-|fly-?sht|\bpcb\b|\bboard\b")
 _TOOLBOARD = re.compile(r"toolboard|tool ?head ?board|\bebb\b|\bsht-?\d|nitehawk|\bnh-|fly-?sht")
 _CHIP = re.compile(r"adxl|lis2dw|lis3dh|accelerometer")
+
+
+_BELT_GRIP = re.compile(r"belt[ _-]?(clip|clamp|grip|lock|insert)|carriage[ _-]?clamp")
+
+
+def find_belt_point(parts: list[Part], roles: dict[int, Role], frame) -> list[float] | None:
+    """Where the belts take hold of the toolhead: the middle of its belt clamps, if the CAD names them.
+
+    The belts pull along the rail there, not at the rail block; the offset is
+    what lets a pull on the belt tip the toolhead.
+    """
+    if frame is None:
+        return None
+    grips = [p for p in parts if roles[p.id].role not in ("ground", "ignore") and _BELT_GRIP.search(p.name.lower())]
+    if not grips:
+        return None
+    lo = np.min([p.bbox[0] for p in grips], axis=0)
+    hi = np.max([p.bbox[1] for p in grips], axis=0)
+    c = (lo + hi) / 2
+    if np.linalg.norm(c - frame.origin) > 80.0:      # something else by that name
+        return None
+    c -= ((c - frame.origin) @ frame.axis) * frame.axis      # both ends are held: no offset along the rail
+    return [float(v) for v in c]
 
 
 def find_sensor(parts: list[Part], roles: dict[int, Role], override=None) -> dict | None:
@@ -465,6 +489,10 @@ class Rig:
         p.update(belt_defaults(p, span))
         if p.get("printed_E") is None:
             p["printed_E"] = self.meta["E_printed"]
+        if p.get("damping_y") is None:
+            p["damping_y"] = p["damping"]
+        if p.get("belt_point") is None:
+            p["belt_point"] = self.feats.get("belt_point")
         return p
 
     def solve(self, params: dict, n_modes: int | None = None, detail: bool = True):
@@ -488,8 +516,16 @@ class Rig:
                 for j in range(3)]
         return np.sqrt(sum(np.abs(c) ** 2 for c in comp))
 
-    def response(self, red, f: np.ndarray, damping: float, where: str = "nozzle") -> dict:
-        return {axis: self.response_axis(red, f, damping, axis, where) for axis in self.dirs}
+    def response(self, red, f: np.ndarray, damping, where: str = "nozzle") -> dict:
+        """`damping` is one ratio, or one per direction as axis_damping() gives."""
+        each = damping if isinstance(damping, dict) else {axis: damping for axis in self.dirs}
+        return {axis: self.response_axis(red, f, each[axis], axis, where) for axis in self.dirs}
+
+
+def axis_damping(params: dict) -> dict:
+    """Damping ratio for a shake along the rail ("x") and in gantry travel ("y")."""
+    d = float(params["damping"])
+    return {"x": d, "y": float(params.get("damping_y") or d)}
 
 
 def klipper_power(f, t) -> np.ndarray:
@@ -556,8 +592,8 @@ def resolve(parts: list[Part], setup: dict, workdir: str, cache_dir: str | None 
         })
 
     f = np.linspace(1.0, params["f_max"], 600)
-    frf = rig.response(red, f, params["damping"], "nozzle")
-    frf_sensor = rig.response(red, f, params["damping"], "sensor") if rig.sensor_node is not None else None
+    frf = rig.response(red, f, axis_damping(params), "nozzle")
+    frf_sensor = rig.response(red, f, axis_damping(params), "sensor") if rig.sensor_node is not None else None
 
     # full mode shapes: rigid motion with the rail block plus the clamped modes
     r = rig.nodes - base.center

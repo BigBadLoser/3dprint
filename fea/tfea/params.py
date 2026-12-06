@@ -46,6 +46,7 @@ DEFAULT_PARAMS = {
     "sensor_point": None,
     # response
     "damping": 0.1,            # modal damping ratio (what Klipper assumes; measured printers come out near it)
+    "damping_y": None,         # damping ratio when shaken in gantry travel; None: the same
     "f_max": 300.0,            # Hz
 }
 
@@ -55,11 +56,11 @@ DEFAULT_PARAMS = {
 FAST_PARAMS = {"k_rail_radial", "k_rail_lateral", "k_rail_roll", "k_beam_end", "bearing_span", "belt_width",
                "belt_motors", "k_motor", "k_rack", "k_belt", "k_belt_y",
                "belt_point", "gantry", "beam_span", "beam_position", "gantry_extra_mass_g",
-               "sensor_point", "damping", "f_max", "printed_E", "n_modes", "joint_stiffness"}
+               "sensor_point", "damping", "damping_y", "f_max", "printed_E", "n_modes", "joint_stiffness"}
 # What a printer profile may carry from one project to the next.
 PROFILE_PARAMS = ("belt_width", "belt_motors", "k_motor", "k_rack", "k_belt", "k_belt_y", "k_rail_radial", "k_rail_lateral",
                   "k_rail_roll", "k_beam_end", "beam_span",
-                  "gantry_extra_mass_g", "damping", "printed_E", "joint_stiffness")
+                  "gantry_extra_mass_g", "damping", "damping_y", "printed_E", "joint_stiffness")
 BASE_EXTRA_MODES = 12    # clamped modes kept beyond the number of modes asked for
 
 

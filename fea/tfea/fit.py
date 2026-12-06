@@ -18,8 +18,10 @@ KNOBS = {
     # what resists the toolhead nodding about the X beam, besides the beam's own twisting
     "k_nod": ("beam end and rail block against nodding", ("k_beam_end", "k_rail_roll"), 0.03, 10.0),
     "printed_E": ("stiffness of the printed parts", ("printed_E",), 0.2, 3.0),
-    "joint_stiffness": ("stiffness of the screw joints", ("joint_stiffness",), 0.03, 30.0),
-    "damping": ("damping ratio", ("damping",), 0.1, 4.0),
+    # no further than the quick update can follow from the analysed stiffness
+    "joint_stiffness": ("stiffness of the screw joints", ("joint_stiffness",), 0.33, 3.0),
+    "damping": ("damping ratio, shaken along the rail", ("damping",), 0.1, 4.0),
+    "damping_y": ("damping ratio, shaken in gantry travel", ("damping_y",), 0.1, 4.0),
 }
 PRIOR = 0.05          # pull towards the starting values, per natural-log unit of change
 FLOOR = 0.03          # fraction of the peak below which a curve is treated as flat (noise)
@@ -79,6 +81,9 @@ class Problem:
             self.knobs.remove("k_belt_y")       # nothing measured that could pin it down
         if "x" not in self.axes and "k_belt" in self.knobs:
             self.knobs.remove("k_belt")
+        for ax, knob in (("x", "damping"), ("y", "damping_y")):
+            if ax not in self.axes and knob in self.knobs:
+                self.knobs.remove(knob)
         self.lo = np.log([KNOBS[k][2] for k in self.knobs])
         self.hi = np.log([KNOBS[k][3] for k in self.knobs])
 
@@ -92,7 +97,8 @@ class Problem:
     def curves(self, x) -> dict:
         p = self.params(x)
         red, _ = self.rig.solve(p, detail=False)
-        return {ax: self.rig.response_axis(red, f, p["damping"], ax) for ax, (f, _) in self.axes.items()}
+        zeta = {"x": p["damping"], "y": p["damping_y"]}
+        return {ax: self.rig.response_axis(red, f, zeta[ax], ax) for ax, (f, _) in self.axes.items()}
 
     def misfit(self, x) -> np.ndarray:
         """Difference in log amplitude, the unknown overall factor of the measurement removed."""

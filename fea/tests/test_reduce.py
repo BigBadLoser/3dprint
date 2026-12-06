@@ -72,3 +72,22 @@ def test_printer_profile_fills_what_the_project_leaves_open():
     assert p["k_belt"] == 99.0 and p["damping"] == 0.02       # set in the project: stays
     # emptied in the project and no profile: back to the default
     assert resolve_params({"params": {"damping": None}}, None, None)["damping"] == 0.1
+
+
+def test_joint_stiffness_too_far_from_the_analysis_is_refused():
+    # one clamped mode whose stiffness is all in a joint: nothing is left when the joint goes
+    pts, m = _box_cloud((30.0, 20.0, 10.0))
+    base = Base(lam=np.array([1e6]), L=np.zeros((1, 6)), Mrr=rigid_mass(pts, m * 1e-3, np.zeros(3)),
+                center=np.zeros(3), phi_nozzle=np.zeros((1, 3)), efrac=np.zeros((1, 0)),
+                printed=np.zeros(0, dtype=bool), joint_S=np.array([[1e3]]), joint_of=np.zeros(1, dtype=int))
+    hold = [Spring("hold", 1e6, np.zeros(3), d, "carriage") for d in np.eye(3)]
+    hold += [Spring("hold", 1e9, None, d, "carriage", rot=True) for d in np.eye(3)]
+    assert solve(base, hold, joint_scale=0.5).freqs.min() > 0
+    with pytest.raises(ValueError, match="run the analysis again"):
+        solve(base, hold, joint_scale=0.0)
+
+
+def test_damping_can_differ_between_the_two_directions():
+    from tfea.pipeline import axis_damping
+    assert axis_damping({"damping": 0.1}) == {"x": 0.1, "y": 0.1}
+    assert axis_damping({"damping": 0.1, "damping_y": 0.2}) == {"x": 0.1, "y": 0.2}

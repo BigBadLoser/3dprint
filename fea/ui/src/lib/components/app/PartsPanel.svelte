@@ -32,6 +32,16 @@
     if (role === 'ground') r.kind = 'linear rail';
     await app.saveSetup();
   }
+
+  // what a structural part is made of: printed plastic unless you say otherwise
+  const MATERIALS: [string, string][] = [['printed', 'printed'], ['aluminum', 'aluminium'], ['steel', 'steel'], ['abs_solid', 'solid ABS'], ['brass', 'brass']];
+  async function setMaterial(p: Part, material: string) {
+    const r = app.setup?.roles[String(p.id)];
+    if (!r) return;
+    r.material = material; r.reason = 'set by you';
+    r.kind = material === 'printed' ? 'printed part' : 'machined part';
+    await app.saveSetup();
+  }
 </script>
 
 <aside class="bg-card flex min-h-0 flex-col overflow-y-auto border-r">
@@ -71,6 +81,17 @@
               >
                 {#each ROLES as r (r)}<option value={r}>{r}</option>{/each}
               </select>
+              {#if p.role === 'mesh'}
+                <select
+                  class="border-input bg-background dark:bg-input/30 col-start-3 h-6 max-w-[88px] rounded-sm border px-1 text-xs"
+                  aria-label="Material of {p.name}"
+                  value={p.material ?? 'printed'}
+                  disabled={app.running}
+                  onchange={(e) => setMaterial(p, (e.currentTarget as HTMLSelectElement).value)}
+                >
+                  {#each MATERIALS as [k, label] (k)}<option value={k}>{label}</option>{/each}
+                </select>
+              {/if}
             </div>
           {/each}
         </Collapsible.Content>

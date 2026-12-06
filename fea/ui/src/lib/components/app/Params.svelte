@@ -26,11 +26,12 @@
     ['joint_stiffness', 'Screw joint stiffness (× the worked-out value)'],
     ['clamp_cone_deg', 'Screw grip spread (°, 0 = under the head only, 30 = textbook)'],
     ['damping', 'Damping ratio'],
+    ['damping_y', 'Damping ratio in gantry travel (empty: the same)'],
     ['mesh_size', 'Mesh size (mm)'],
     ['n_modes', 'Number of modes'],
   ];
   // values worked out from the assembly or from data sheets: empty means "use the worked-out value"
-  const AUTO = new Set(['printed_E', 'printed_density', 'k_belt', 'k_belt_y', 'damping', 'k_rail_radial', 'k_rail_lateral', 'k_rail_roll', 'k_beam_end', 'beam_span', 'k_motor', 'k_rack']);
+  const AUTO = new Set(['printed_E', 'printed_density', 'k_belt', 'k_belt_y', 'damping', 'k_rail_radial', 'k_rail_lateral', 'k_rail_roll', 'k_beam_end', 'beam_span', 'k_motor', 'k_rack', 'damping_y']);
   const FILAMENTS = ['ASA', 'ABS', 'PETG', 'PLA', 'PC'];
   const JOINTS = { soft: 'give a little (springs)', rigid: 'weld the parts together' };
   const GANTRY = { auto: 'flexes (from the CAD, or a 2020 + MGN12)', fixed: 'held rigid' };
