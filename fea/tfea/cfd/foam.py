@@ -314,37 +314,60 @@ def _fan_surface(port, scale: float) -> dict[str, np.ndarray]:
     return {"inlet": np.array(inlet), "wall": np.array(wall)}
 
 
-def write_snappy_case(case: str, dom, bodies: list, level_wall: int = 3, level_duct: int = 4,
-                      base: float = 2.0, layers: int = 0, scale: float = 1e-3) -> list[str]:
+def _near_flow(dom, pts: np.ndarray, reach: float) -> np.ndarray:
+    """Which points lie within `reach` mm of the duct's air, or in the air around the nozzle."""
+    from scipy.spatial import cKDTree
+    g = dom.grid
+    near = np.zeros(len(pts), bool)
+    ij = np.argwhere(dom.duct)
+    if len(ij):
+        near = cKDTree(g.centres(ij)).query(pts, distance_upper_bound=reach + g.h)[0] < np.inf
+    d = pts - dom.nozzle
+    return near | ((np.hypot(d[:, 0], d[:, 1]) < JET_R) & (pts[:, 2] < dom.bed_z + JET_H))
+
+
+JET_R, JET_H = 14.0, 12.0     # the air around the nozzle the outlets blow into, mm
+
+
+def write_snappy_case(case: str, dom, bodies: list, base: float = 2.0, level_duct: int = 3, level_far: int = 1,
+                      level_jet: int = 2, reach: float = 2.0, layers: int = 0, scale: float = 1e-3) -> list[str]:
     """blockMesh + snappyHexMesh dictionaries and surfaces for the domain's box.
 
-    Background cells of `base` mm, refined to base / 2^level_wall at the
-    parts and base / 2^level_duct inside the duct and at the inlets (2 mm
-    and level 4 give 0.125 mm: about 16 cells across a 2 mm outlet slot).
-    Returns the patch names the mesh will have.
+    Background cells of `base` mm. Only surfaces the cooling air runs along
+    are refined to base / 2^level_duct (2 mm and level 3 give 0.25 mm: 8 cells
+    across a 2 mm slot): those within `reach` of the duct's air or around the
+    nozzle. The rest of the toolhead gets base / 2^level_far; refining all of
+    it costs ten times the cells for air that hardly moves. The air around
+    the nozzle is base / 2^level_jet. Returns the patch names the mesh will have.
     """
     tri = os.path.join(case, "constant", "triSurface")
     os.makedirs(tri, exist_ok=True)
     g = dom.grid
     lo, hi = g.lo, g.lo + np.array(g.shape) * g.h
-    walls_v, walls_t, hot_v, hot_t = [], [], [], []
+    sets = {"walls": ([], []), "wallsFar": ([], []), "hotend": ([], []), "hotendFar": ([], [])}
     for b in bodies:
         if b.kind == "fan":
             continue
         if np.any(b.verts.max(0) < lo) or np.any(b.verts.min(0) > hi):
             continue
-        vv, tt = (hot_v, hot_t) if b.kind == "hotend" else (walls_v, walls_t)
-        tt.append(b.tris + sum(len(x) for x in vv))
-        vv.append(b.verts)
-    geometry, surfaces = [], []
-    if walls_v:
-        _stl_binary(f"{tri}/walls.stl", np.vstack(walls_v) * scale, np.vstack(walls_t))
-        geometry.append("    walls.stl { type triSurfaceMesh; name walls; }\n")
-        surfaces.append(f"        walls {{ level ({level_wall} {level_wall}); patchInfo {{ type wall; }} }}\n")
-    if hot_v:
-        _stl_binary(f"{tri}/hotend.stl", np.vstack(hot_v) * scale, np.vstack(hot_t))
-        geometry.append("    hotend.stl { type triSurfaceMesh; name hotend; }\n")
-        surfaces.append(f"        hotend {{ level ({level_wall} {level_wall}); patchInfo {{ type wall; }} }}\n")
+        t = b.verts[b.tris]           # corners, edge middles and centre: CAD triangles can be long
+        probes = np.concatenate([t, (t + np.roll(t, 1, axis=1)) / 2, t.mean(1, keepdims=True)], axis=1)
+        near = _near_flow(dom, probes.reshape(-1, 3), reach).reshape(-1, 7).any(1)
+        for far, sel in ((False, near), (True, ~near)):
+            if sel.any():
+                vv, tt = sets[("hotend" if b.kind == "hotend" else "walls") + ("Far" if far else "")]
+                tt.append(b.tris[sel] + sum(len(x) for x in vv))
+                vv.append(b.verts)
+    geometry, surfaces, wall_names = [], [], []
+    for name, (vv, tt) in sets.items():
+        if not vv:
+            continue
+        lv = level_far if name.endswith("Far") else level_duct
+        _stl_binary(f"{tri}/{name}.stl", np.vstack(vv) * scale, np.vstack(tt))
+        geometry.append(f"    {name}.stl {{ type triSurfaceMesh; name {name}; }}\n")
+        surfaces.append(f"        {name} {{ level ({lv} {lv}); patchInfo {{ type wall; }} }}\n")
+        wall_names.append(name)
+    level_wall = level_far
     patches = []
     for k, port in enumerate(dom.ports):
         s = _fan_surface(port, scale)
@@ -355,14 +378,13 @@ def write_snappy_case(case: str, dom, bodies: list, level_wall: int = 3, level_d
                         f"{level_duct}); patchInfo {{ type patch; }} }} wall {{ level ({level_wall} {level_wall}); "
                         f"patchInfo {{ type wall; }} }} }} }}\n")
         patches.append(f"inlet{k}")
-    # refinement box around the duct (its voxel bounding box)
-    ij = np.argwhere(dom.duct)
-    regions = ""
-    if len(ij):
-        dlo, dhi = g.centres(ij.min(0)) - g.h, g.centres(ij.max(0)) + g.h
-        geometry.append(f"    ductBox {{ type searchableBox; min ({' '.join(f'{x * scale:.6g}' for x in dlo)}); "
-                        f"max ({' '.join(f'{x * scale:.6g}' for x in dhi)}); }}\n")
-        regions = f"        ductBox {{ mode inside; levels ((1e15 {level_duct - 1})); }}\n"
+    # the air the outlets blow into, around the nozzle
+    jlo = np.maximum(dom.nozzle - [JET_R, JET_R, 0], lo)
+    jlo[2] = lo[2]
+    jhi = np.minimum(np.array([dom.nozzle[0] + JET_R, dom.nozzle[1] + JET_R, dom.bed_z + JET_H]), hi)
+    geometry.append(f"    jetBox {{ type searchableBox; min ({' '.join(f'{x * scale:.6g}' for x in jlo)}); "
+                    f"max ({' '.join(f'{x * scale:.6g}' for x in jhi)}); }}\n")
+    regions = f"        jetBox {{ mode inside; levels ((1e15 {level_jet})); }}\n"
     # a point surely in the fluid: the middle of the first inlet's cells
     seed = g.centres(np.argwhere(dom.inlets[0])).mean(0) if dom.inlets and dom.inlets[0].any() else \
         g.centres(np.argwhere(dom.fluid)[0])
@@ -448,8 +470,7 @@ meshQualityControls
 }}
 mergeTolerance  1e-6;
 """)
-    return patches + ["bed", "open"] + (["hotend"] if hot_v else []) + (["walls"] if walls_v else []) + \
-        [f"fan{k}wall" for k in range(len(dom.ports))]
+    return patches + ["bed", "open"] + wall_names + [f"fan{k}wall" for k in range(len(dom.ports))]
 
 
 # ---------------------------------------------------------------- running
