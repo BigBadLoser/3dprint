@@ -215,6 +215,37 @@ different answers from run to run. The response curves do not use CalculiX's
 participation factors, which count the rotation of rigid bodies as translation;
 they are worked out from the forces at the supports instead.
 
+## Part-cooling airflow
+
+The **Cooling airflow** tab solves the air a part-cooling duct delivers, to compare
+duct designs. It needs OpenFOAM (openfoam.com, v2312 or later, e.g. the `openfoam2512`
+package); without it the setup can still be checked.
+
+- **Check setup** (seconds) finds the blower fans (a fan with an open flat side),
+  the duct (air the fan feeds that sees out in few directions) and its outlets, on
+  a voxel grid of the toolhead. It lists each fan with the fan type assumed from its
+  size (5015 or 4010, changeable), each outlet with its side of the nozzle and how
+  far its direction passes from the nozzle tip, and warnings. Where the duct is joined
+  to a cavity it should not be (the stock Stealthburner's heatsink pocket), close
+  that path with a **seal** box under Airflow settings.
+- **Solve airflow** meshes the air around the duct and the nozzle with one hexahedron
+  per voxel and runs steady `simpleFoam` (k-ω SST) at fixed fan flows: 20 % and 50 %
+  of free delivery, then at the operating point those two predict. The pressure each
+  flow needs gives the duct curve; where it meets the fan curve is what the fan
+  delivers. Shown there: flow per outlet and the left/right balance, air speed maps
+  1 and 3 mm above the bed, how even the air is around the nozzle, the air speed on
+  the heater block, and the share of the duct where the air stands still.
+  Changing fan type or speed afterwards moves the operating point along the solved
+  curve (the numbers are interpolated between solved flows) without a new solve.
+- Runs use the idle cores (decomposePar, `mpirun ... simpleFoam -parallel`). Above
+  `cfd_max_cells` cells the cells are made coarser, and a run that would need cells too
+  coarse for the outlets is refused; the setup shows the cell count and an estimate
+  of the time first. Cancel stops the solver.
+
+Voxel walls are staircases, so absolute pressure drops read somewhat high; compare
+designs at the same cell size. On a laminar square duct the hexahedral meshes agree
+with theory within 3 %.
+
 ## Stealthburner + Clockwork 2 against Xol + Sherpa Mini
 
 `Stealthburner_CW2.5_Assembly.step` from the Voron repository and
