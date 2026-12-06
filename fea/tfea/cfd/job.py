@@ -256,6 +256,22 @@ def _plane_json(s: dict, nozzle) -> dict:
             "speed": [[None if v != v else round(float(v), 2) for v in row] for row in sp]}
 
 
+def _fitted_mesh(case: str, dom, parts, roles, progress):
+    """Cells fitted to the parts' surfaces by snappyHexMesh, fine only where the cooling air runs."""
+    from .foam import read_polymesh, write_case, write_snappy_case
+    from .setup import bodies_from_parts
+    progress("meshing: cells fitted to the surfaces")
+    names = write_snappy_case(case, dom, bodies_from_parts(parts, roles, dom.frame))
+    # the meshers want a controlDict and schemes; any flow will do
+    write_case(case, names, {n: {"flow": 0.0} for n in names if n.startswith("inlet")}, iterations=1)
+    _foam(case, "blockMesh", "log.blockMesh")
+    _foam(case, "snappyHexMesh -overwrite", "log.snappyHexMesh")
+    shutil.rmtree(case + "/0", ignore_errors=True)
+    mesh = read_polymesh(case)
+    progress(f"meshed {mesh.n_cells:,} cells")
+    return mesh
+
+
 def solve(d: str, parts, roles, setup: dict, nozzle_cad, progress=lambda m: None) -> dict:
     """The whole run: setup report, a solve per fixed flow, the metrics of each saved in cfd/solved.json."""
     from . import post
@@ -270,9 +286,14 @@ def solve(d: str, parts, roles, setup: dict, nozzle_cad, progress=lambda m: None
     if rep["refused"]:
         raise Refused(rep["refused"])
     p = cfd_params(setup)
-    progress(f"meshing {rep['solve_cells']:,} cells")
-    mesh = voxel_polymesh(dom)
-    names = [n for n, _, _ in mesh.patches]
+    shutil.rmtree(out + "/mesh", ignore_errors=True)
+    if p["cfd_mesh"] == "blocks":
+        progress(f"meshing {rep['solve_cells']:,} cells")
+        mesh = voxel_polymesh(dom)
+        write_polymesh(mesh, out + "/mesh")
+    else:
+        mesh = _fitted_mesh(out + "/mesh", dom, parts, roles, progress)
+    names = [n for n, _, c in mesh.patches if c]
     inlets = sorted((n for n in names if n.startswith("inlet")), key=lambda n: int(n[5:]))
     if not inlets:
         raise Refused("no fan blows into the solved air: nothing to solve")
@@ -280,8 +301,6 @@ def solve(d: str, parts, roles, setup: dict, nozzle_cad, progress=lambda m: None
     free = {n: float(FANS[types[int(n[5:])]]["curve"][:, 0].max()) for n in inlets}
     ports = [dom.ports[int(n[5:])] for n in inlets]
     d_h = float(np.mean([2 * q.width * q.height / (q.width + q.height) for q in ports])) * 1e-3
-    shutil.rmtree(out + "/mesh", ignore_errors=True)
-    write_polymesh(mesh, out + "/mesh")
     cores = cores_for(mesh.n_cells)
     iters = int(p["cfd_iterations"])
     points = []

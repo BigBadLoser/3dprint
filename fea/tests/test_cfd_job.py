@@ -133,7 +133,7 @@ def test_without_openfoam_the_report_is_still_written(tmp_path, monkeypatch):
 @pytest.mark.skipif(find_openfoam() is None, reason="OpenFOAM is not installed")
 def test_solve_the_box_toolhead(tmp_path):
     """Coarse and short, so it runs in seconds: checks the plumbing, not the numbers."""
-    parts, roles, setup, noz = project(cfd_cell_mm=1.0, cfd_box=BOX, cfd_iterations=40, cfd_turbulent=False)
+    parts, roles, setup, noz = project(cfd_cell_mm=1.0, cfd_box=BOX, cfd_iterations=40, cfd_turbulent=False, cfd_mesh="blocks")
     t = time.time()
     solved = job.solve(str(tmp_path), parts, roles, setup, noz)
     assert time.time() - t < 120
