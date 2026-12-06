@@ -59,7 +59,7 @@ DEFAULT_PARAMS = {
     "cfd_leak_r": 1.0,         # mm: gaps narrower than twice this do not join a cavity to the duct
     "cfd_iterations": 500,     # solver iterations per flow (fewer when it converges first)
     "cfd_turbulent": True,     # k-omega SST; False: laminar
-    "cfd_max_cells": 600000,   # above this the cells are made coarser, so a run takes about an hour, not a day
+    "cfd_max_cells": 800000,   # above this the cells are made coarser, so a run takes about an hour, not a day
 }
 
 
@@ -78,7 +78,7 @@ BASE_EXTRA_MODES = 12    # clamped modes kept beyond the number of modes asked f
 
 # Airflow settings: a change needs a new airflow setup (domain and mesh), a new
 # solve, or only a new operating point from the solves already done.
-CFD_SETUP_PARAMS = ("cfd_cell_mm", "cfd_bed_gap", "cfd_box", "cfd_margin", "cfd_seals", "cfd_leak_r", "cfd_max_cells")
+CFD_SETUP_PARAMS = ("cfd_cell_mm", "cfd_bed_gap", "cfd_box", "cfd_margin", "cfd_seals", "cfd_leak_r")
 CFD_SOLVE_PARAMS = ("cfd_iterations", "cfd_turbulent")
 CFD_FAST_PARAMS = ("cfd_fans", "cfd_fan_speed")
 

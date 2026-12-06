@@ -27,7 +27,7 @@ from .setup import _no_nan, bodies_from_parts, fan_type, write_report
 # Flows solved first, as fractions of each fan's free delivery; a third solve follows at the
 # operating point these two predict.
 FRACTIONS = (0.2, 0.5)
-CELL_ITER_S = 2.3e-5            # core-seconds per cell and iteration (simpleFoam, k-omega SST, measured on v2512)
+CELL_ITER_S = 5e-6              # core-seconds per cell and iteration (simpleFoam, k-omega SST, v2512: 3 to 6e-6 measured)
 CELL_BYTES = 3000               # memory per cell, solver and post-processing together (measured 1.6 kB in the solver)
 MAX_GRID = 40e6                 # voxels in the box the duct is looked for in
 PLANE_HEIGHTS = (1.0, 3.0)      # mm above the bed: where the first layers are cooled
@@ -300,8 +300,13 @@ def solve(d: str, parts, roles, setup: dict, nozzle_cad, progress=lambda m: None
                    iterations=iters, d_h=d_h)
         _relax_targets(case)
         label = f"flow {j + 1} of {len(FRACTIONS) + 1} ({sum(flows.values()) / LPM:.1f} L/min)"
-        tick = lambda it: progress(f"solving {label}: iteration {it or 0} of {iters}"
-                                   f"{f' on {cores} cores' if cores > 1 else ''}")
+        shown = [-iters]
+
+        def tick(it):
+            # every 5 % of the way, so the status log stays readable
+            if (it or 0) - shown[0] >= max(1, iters // 20):
+                shown[0] = it or 0
+                progress(f"solving {label}: iteration {it or 0} of {iters}{f' on {cores} cores' if cores > 1 else ''}")
         tick(0)
         if cores > 1:
             _decompose_dict(case, cores)
