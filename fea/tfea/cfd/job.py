@@ -67,7 +67,8 @@ def _mem_available() -> float:
 def cores_for(cells: int) -> int:
     """Cores to solve on: the idle ones, and one per 40 000 cells at most (small meshes run best on one)."""
     n = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
-    busy = int(os.getloadavg()[0] + 0.5) if hasattr(os, "getloadavg") else 0
+    # this job itself (meshing, on one core) is part of the load
+    busy = max(0, int(os.getloadavg()[0] + 0.5) - 1) if hasattr(os, "getloadavg") else 0
     return max(1, min(n - busy, cells // 40000))
 
 
@@ -303,7 +304,7 @@ def solve(d: str, parts, roles, setup: dict, nozzle_cad, progress=lambda m: None
     d_h = float(np.mean([2 * q.width * q.height / (q.width + q.height) for q in ports])) * 1e-3
     cores = cores_for(mesh.n_cells)
     iters = int(p["cfd_iterations"])
-    points = []
+    points, streams = [], [None]
 
     def solve_at(frac: float) -> None:
         j = len(points)
@@ -344,6 +345,12 @@ def solve(d: str, parts, roles, setup: dict, nozzle_cad, progress=lambda m: None
         if summ["duct"].get("dead_centre") is not None:
             summ["duct"]["dead_centre"] = (np.array(summ["duct"]["dead_centre"]) @ dom.frame).round(2).tolist()
         q_in = sum(flows.values())
+        # the air's paths at this flow, in CAD coordinates; the last solve (the operating point) is the one kept
+        lines = post.streamlines(res)
+        streams[0] = {"fraction": frac, "flow_lpm": q_in / LPM,
+                      "max_speed": max((float(ln["speed"].max()) for ln in lines), default=0.0),
+                      "lines": [{"fan": ln["fan"], "points": (ln["points"] @ dom.frame).round(2).tolist(),
+                                 "speed": ln["speed"].round(2).tolist()} for ln in lines]}
         points.append({"fraction": frac, "flows": flows, "summary": summ, "planes": planes,
                        "converged": converged or _settled(case), "residuals": resid,
                        "iterations": _last_iteration(case + "/log.simpleFoam"),
@@ -363,6 +370,9 @@ def solve(d: str, parts, roles, setup: dict, nozzle_cad, progress=lambda m: None
               "turbulent": bool(p["cfd_turbulent"]), "plane_heights": list(PLANE_HEIGHTS),
               "elapsed_s": round(time.time() - t0, 1), "created": time.time()}
     solved = _no_nan(solved)
+    with open(out + "/streams.json.tmp", "w") as f:
+        json.dump(_no_nan(streams[0]), f)
+    os.replace(out + "/streams.json.tmp", out + "/streams.json")
     with open(out + "/solved.json.tmp", "w") as f:
         json.dump(solved, f)
     os.replace(out + "/solved.json.tmp", out + "/solved.json")
@@ -463,7 +473,8 @@ def operating(solved: dict, report: dict, setup: dict) -> dict:
                          "its residuals met the targets: raise the iterations if the numbers matter")
             break
     leak = [q["through_outlets"] for q in pts if q.get("through_outlets") is not None]
-    if leak and min(leak) < 0.9:
+    # with the dye solved, where the air goes is measured, not inferred from the outlets found
+    if leak and min(leak) < 0.9 and not (pts[0]["summary"].get("fan_air") or {}).get("to_print"):
         notes.append(f"only {min(leak):.0%} of the fans' air leaves through the duct's outlets; the rest escapes "
                      "through openings counted as leaks or around the fan")
     return {"fans": fans, "fraction": s, "extrapolated": extrapolated, "metrics": metrics, "planes": planes,

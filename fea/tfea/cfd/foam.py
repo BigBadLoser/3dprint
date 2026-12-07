@@ -102,6 +102,21 @@ def _control(iterations: int, patches: list[str]) -> str:
         fields          (p);
     }}
 """
+    # a dye carried with the fans' air: 1 in what the fans deliver, 0 in room air drawn in
+    fo += """    fanAir
+    {
+        type            scalarTransport;
+        libs            ("libsolverFunctionObjects.so");
+        field           fanAir;
+        schemesField    fanAir;
+        nCorr           1;
+        bounded01       true;
+        executeControl  timeStep;
+        executeInterval 5;
+        writeControl    writeTime;
+        log             false;
+    }
+"""
     return f"""application     simpleFoam;
 startFrom       latestTime;
 startTime       0;
@@ -138,6 +153,7 @@ divSchemes
     div(phi,U)      bounded Gauss linearUpwind grad(U);
     div(phi,k)      bounded Gauss upwind;
     div(phi,omega)  bounded Gauss upwind;
+    div(phi,fanAir) bounded Gauss upwind;
     div((nuEff*dev2(T(grad(U))))) Gauss linear;
 }
 laplacianSchemes { default Gauss linear limited corrected 0.5; }
@@ -155,7 +171,7 @@ SOLUTION = """solvers
         tolerance       1e-7;
         relTol          0.05;
     }
-    "(U|k|omega)"
+    "(U|k|omega|fanAir)"
     {
         solver          smoothSolver;
         smoother        symGaussSeidel;
@@ -178,7 +194,7 @@ relaxationFactors
 
 def _bc(patches: list[str], inlet: dict, turbulent: bool, d_h: float) -> dict[str, str]:
     """Boundary conditions per field. `inlet`: patch -> {"flow": m^3/s} or {"fan": "constant/fan_<p>"}."""
-    U, p, k, om, nut = [], [], [], [], []
+    U, p, k, om, nut, dye = [], [], [], [], [], []
     for name in patches:
         if name.startswith("inlet"):
             spec = inlet[name]
@@ -194,20 +210,24 @@ def _bc(patches: list[str], inlet: dict, turbulent: bool, d_h: float) -> dict[st
             k.append("type turbulentIntensityKineticEnergyInlet; intensity 0.05; value uniform 1e-3;")
             om.append(f"type turbulentMixingLengthFrequencyInlet; mixingLength {0.07 * d_h:.6g}; value uniform 100;")
             nut.append("type calculated; value uniform 0;")
+            dye.append("type fixedValue; value uniform 1;")
         elif name == "open":
             U.append("type pressureInletOutletVelocity; value uniform (0 0 0);")
             p.append("type totalPressure; p0 uniform 0; value uniform 0;")
             k.append("type inletOutlet; inletValue uniform 1e-5; value uniform 1e-5;")
             om.append("type inletOutlet; inletValue uniform 10; value uniform 10;")
             nut.append("type calculated; value uniform 0;")
+            dye.append("type inletOutlet; inletValue uniform 0; value uniform 0;")
         else:
             U.append("type noSlip;")
             p.append("type zeroGradient;")
             k.append("type kqRWallFunction; value uniform 1e-5;")
             om.append("type omegaWallFunction; value uniform 10;")
             nut.append("type nutUSpaldingWallFunction; value uniform 0;")
+            dye.append("type zeroGradient;")
     files = {"U": ("volVectorField", "[0 1 -1 0 0 0 0]", "(0 0 0)", U),
-             "p": ("volScalarField", "[0 2 -2 0 0 0 0]", "0", p)}
+             "p": ("volScalarField", "[0 2 -2 0 0 0 0]", "0", p),
+             "fanAir": ("volScalarField", "[0 0 0 0 0 0 0]", "0", dye)}
     if turbulent:
         files.update({"k": ("volScalarField", "[0 2 -2 0 0 0 0]", "1e-5", k),
                       "omega": ("volScalarField", "[0 0 -1 0 0 0 0]", "10", om),

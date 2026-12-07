@@ -142,11 +142,19 @@ def test_solve_the_box_toolhead(tmp_path):
         inl = pt["summary"]["inlets"][0]
         assert inl["flow_m3s"] == pytest.approx(pt["flows"]["inlet0"], rel=1e-3)
         assert len(pt["summary"]["outlets"]["outlets"]) == 2 and len(pt["planes"]) == 2
+        # the dye: the box's outlets point at the bed, so a good part of the fan's air enters the print zone
+        air = pt["summary"]["fan_air"]
+        print(air)
+        assert 0.05 < air["to_print"] < 1.5 and 0 < air["strength"] <= 1
     # more flow needs more pressure
     dps = [pt["summary"]["inlets"][0]["p_static_pa"] for pt in solved["points"]]
     assert dps[0] < dps[1] < dps[2]
+    paths = json.load(open(tmp_path / "cfd" / "streams.json"))
+    assert len(paths["lines"]) > 10 and paths["max_speed"] > 0
+    assert all(len(ln["points"]) == len(ln["speed"]) > 3 for ln in paths["lines"])
     rep = json.load(open(tmp_path / "cfd" / "cfd.json"))
     out = job.operating(solved, rep, setup)
+    assert out["metrics"]["fan_air"]["to_print"] > 0
     assert 0 < out["fans"][0]["flow_lpm"] < out["fans"][0]["free_lpm"]
     json.dumps(out)
 

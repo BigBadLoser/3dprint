@@ -8,9 +8,11 @@ same metrics work on any mesh of that domain.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 import numpy as np
+
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
@@ -27,6 +29,7 @@ class Result:
     phi: np.ndarray      # (n_faces,) m^3/s
     U_b: dict            # patch -> (n_faces, 3) boundary velocity
     p_b: dict            # patch -> (n_faces,) boundary pressure, Pa
+    dye: np.ndarray | None = None   # (n_cells,) share of each cell's air that came from the fans
 
 
 def cell_labels(dom: Domain, centres: np.ndarray) -> np.ndarray:
@@ -187,10 +190,115 @@ def dead_zones(res: Result, dom: Domain, fraction: float = 0.1) -> dict:
             "dead_centre": C[duct][dead].mean(0).round(2).tolist() if dead.any() else None}
 
 
+def fan_air(res: Result, dom: Domain, radius: float = 10.0, height: float = 4.0) -> dict | None:
+    """Where the fans' air goes, from the dye carried with it (no duct or outlet has to be recognised).
+
+    The print zone is the air within `radius` of the nozzle axis, from the
+    bed up to `height`. `to_print` is the fans' air entering that zone as a
+    share of what the fans deliver; `strength` is how much of the air in
+    the zone is fan air (the rest is room air the jets dragged along);
+    `to_heater` is the same share in the shell round the heater block.
+    """
+    if res.dye is None:
+        return None
+    mesh = res.mesh
+    vol, C = mesh.cell_geometry()
+    r = np.hypot(C[:, 0] - dom.nozzle[0], C[:, 1] - dom.nozzle[1])
+    zone = (r <= radius) & (C[:, 2] <= dom.bed_z + height)
+    ni = len(mesh.neighbour)
+    o, nb = mesh.owner[:ni], mesh.neighbour
+    phi = res.phi[:ni]
+    into = np.where(zone[nb] & ~zone[o], phi, 0.0) + np.where(zone[o] & ~zone[nb], -phi, 0.0)
+    upwind = np.where(phi >= 0, res.dye[o], res.dye[nb])
+    entering = into > 0
+    q_dye = float((into[entering] * upwind[entering]).sum())
+    q_all = float(into[entering].sum())
+    q_fans = -sum(float(res.phi[_patch(mesh, n)].sum()) for n, _, c in mesh.patches if n.startswith("inlet") and c)
+    out = {"to_print": q_dye / q_fans if q_fans > 0 else None, "to_print_lpm": q_dye / LPM,
+           "entering_lpm": q_all / LPM,
+           "strength": float((res.dye[zone] * vol[zone]).sum() / vol[zone].sum()) if zone.any() else None,
+           "radius_mm": radius, "height_mm": height, "to_heater": None}
+    if dom.hot.any():
+        g = dom.grid
+        d = ndimage.distance_transform_edt(~dom.hot, sampling=g.h)
+        ijk = np.clip(g.index(C), 0, np.array(g.shape) - 1)
+        near = (d[tuple(ijk.T)] <= 1.5) & (C[:, 2] <= dom.nozzle[2] + 15.0) & (C[:, 2] > dom.bed_z + height)
+        if near.any():
+            out["to_heater"] = float((res.dye[near] * vol[near]).sum() / vol[near].sum())
+    return out
+
+
+def streamlines(res: Result, per_fan: int = 60, step: float = 0.3, steps: int = 1500, keep: int = 3) -> list[dict]:
+    """Paths the fans' air takes, for drawing: lines from points spread over each fan's outlet.
+
+    Each line follows the velocity (taken between the four nearest cell
+    centres) in steps of `step` mm at most, for `steps` steps or until it
+    leaves the air or stalls. Returns {"fan", "points" (n,3) mm, "speed" (n,) m/s}
+    per line, every `keep`-th step.
+    """
+    mesh = res.mesh
+    vol, C = mesh.cell_geometry()
+    size = np.cbrt(np.abs(vol))
+    tree = cKDTree(C)
+    S, Fc = mesh.face_geometry()
+    seeds, fan = [], []
+    for name, start, cnt in mesh.patches:
+        if not name.startswith("inlet") or not cnt:
+            continue
+        pick = start + np.unique(np.linspace(0, cnt - 1, min(per_fan, cnt)).round().astype(int))
+        n = S[pick] / np.linalg.norm(S[pick], axis=1)[:, None]
+        seeds.append(Fc[pick] - n * step)           # the boundary's normals point out of the air
+        fan += [int(name[5:])] * len(pick)
+    if not seeds:
+        return []
+    x = np.vstack(seeds)
+
+    def vel(pts):
+        d, i = tree.query(pts, k=4)
+        w = 1.0 / np.maximum(d, 1e-6) ** 2
+        u = (res.U[i] * w[..., None]).sum(1) / w.sum(1)[:, None]
+        return u, d[:, 0] <= 0.9 * size[i[:, 0]], i[:, 0]
+
+    u, ok, cell = vel(x)
+    u_ref = float(np.linalg.norm(u, axis=1).mean()) or 1.0
+    alive = ok.copy()
+    slips = np.zeros(len(x), dtype=int)
+    path = [[x[j].copy()] for j in range(len(x))]
+    sp = [[float(np.linalg.norm(u[j]))] for j in range(len(x))]
+    for it in range(steps):
+        idx = np.flatnonzero(alive)
+        if not len(idx):
+            break
+        u1 = u[idx]
+        s1 = np.linalg.norm(u1, axis=1)
+        go = s1 > 0.01 * u_ref
+        # no further than half a cell at a time, so thin channels are followed
+        ds = np.minimum(step, 0.5 * size[cell[idx]])[:, None]
+        mid = x[idx] + 0.5 * ds * u1 / np.maximum(s1, 1e-12)[:, None]
+        u2, _, _ = vel(mid)
+        s2 = np.linalg.norm(u2, axis=1)
+        new = x[idx] + ds * u2 / np.maximum(s2, 1e-12)[:, None]
+        u3, ok3, c3 = vel(new)
+        # a step that ends in a wall (the line grazes it) goes on from the nearest cell instead
+        new[~ok3] = C[c3[~ok3]]
+        u3[~ok3] = res.U[c3[~ok3]]
+        slips[idx[~ok3]] += 1
+        go &= (s2 > 0.01 * u_ref) & (slips[idx] < 40)
+        x[idx[go]] = new[go]
+        u[idx[go]] = u3[go]
+        cell[idx[go]] = c3[go]
+        alive[idx[~go]] = False
+        if it % keep == keep - 1:
+            for j, k in zip(idx[go], np.flatnonzero(go)):
+                path[j].append(new[k])
+                sp[j].append(float(np.linalg.norm(u3[k])))
+    return [{"fan": f, "points": np.array(q), "speed": np.array(v)} for f, q, v in zip(fan, path, sp) if len(q) > 3]
+
+
 def summary(res: Result, dom: Domain) -> dict:
     inl = inlet_stats(res)
     return {"inlets": inl, "outlets": outlet_flows(res, dom), "nozzle": nozzle_zone(res, dom),
-            "heater": heater_exposure(res, dom), "duct": dead_zones(res, dom)}
+            "heater": heater_exposure(res, dom), "duct": dead_zones(res, dom), "fan_air": fan_air(res, dom)}
 
 
 def gci(f_fine: float, f_mid: float, f_coarse: float, r: float, fs: float = 1.25) -> dict:
@@ -293,4 +401,7 @@ def read_result(case: str, mesh: PolyMesh, time: str | None = None) -> Result:
             np.ravel(p["internal"])[mesh.owner[sl]] * RHO_AIR
     Ui = np.broadcast_to(np.reshape(U["internal"], (-1, 3)), (n, 3))
     pi = np.broadcast_to(np.ravel(p["internal"]), (n,)) * RHO_AIR
-    return Result(mesh, np.array(Ui), np.array(pi), flux, U_b, p_b)
+    dye = None
+    if os.path.exists(os.path.join(case, t, "fanAir")):
+        dye = np.clip(np.broadcast_to(np.ravel(read_field(os.path.join(case, t, "fanAir"))["internal"]), (n,)), 0, 1)
+    return Result(mesh, np.array(Ui), np.array(pi), flux, U_b, p_b, dye)

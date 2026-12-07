@@ -325,6 +325,12 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json({"error": "the airflow results no longer match the setup: run again"}, 409)
                     out["stale"] = _cfd(d)["results_stale"]
                     return self._json(_no_nan(out))
+                if rest == ["cfd", "streams"]:
+                    # the air's paths at the last solved flow (the operating point), CAD coordinates
+                    lines = _read(os.path.join(d, "cfd", "streams.json"))
+                    if not lines:
+                        return self._json({"error": "no airflow paths yet: run the airflow"}, 404)
+                    return self._json(lines)
                 if rest == ["mesh"]:
                     return self._json(_mesh_payload(d))
                 if len(rest) == 2 and rest[0] == "mode":
