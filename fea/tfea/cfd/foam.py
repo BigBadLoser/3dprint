@@ -117,6 +117,23 @@ def _control(iterations: int, patches: list[str]) -> str:
         log             false;
     }
 """
+    # jets flap a little from iteration to iteration: the numbers are read from the mean of the last 40 %
+    fo += f"""    average
+    {{
+        type            fieldAverage;
+        libs            ("libfieldFunctionObjects.so");
+        timeStart       {int(0.6 * iterations)};
+        writeControl    writeTime;
+        log             false;
+        fields
+        (
+            U      {{ mean on; prime2Mean off; base time; }}
+            p      {{ mean on; prime2Mean off; base time; }}
+            phi    {{ mean on; prime2Mean off; base time; }}
+            fanAir {{ mean on; prime2Mean off; base time; }}
+        );
+    }}
+"""
     return f"""application     simpleFoam;
 startFrom       latestTime;
 startTime       0;

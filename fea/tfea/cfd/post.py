@@ -383,9 +383,11 @@ def read_result(case: str, mesh: PolyMesh, time: str | None = None) -> Result:
     t = time or latest_time(case)
     if t is None:
         raise RuntimeError("the case has no solution yet")
-    U = read_field(os.path.join(case, t, "U"))
-    p = read_field(os.path.join(case, t, "p"))
-    phi = read_field(os.path.join(case, t, "phi"))
+    def field(name):
+        # the mean over the last iterations where the run got that far, else the last iteration
+        mean = os.path.join(case, t, name + "Mean")
+        return read_field(mean if os.path.exists(mean) else os.path.join(case, t, name))
+    U, p, phi = field("U"), field("p"), field("phi")
     n = mesh.n_cells
     flux = np.zeros(len(mesh.owner))
     flux[:len(mesh.neighbour)] = phi["internal"]
@@ -403,5 +405,5 @@ def read_result(case: str, mesh: PolyMesh, time: str | None = None) -> Result:
     pi = np.broadcast_to(np.ravel(p["internal"]), (n,)) * RHO_AIR
     dye = None
     if os.path.exists(os.path.join(case, t, "fanAir")):
-        dye = np.clip(np.broadcast_to(np.ravel(read_field(os.path.join(case, t, "fanAir"))["internal"]), (n,)), 0, 1)
+        dye = np.clip(np.broadcast_to(np.ravel(field("fanAir")["internal"]), (n,)), 0, 1)
     return Result(mesh, np.array(Ui), np.array(pi), flux, U_b, p_b, dye)

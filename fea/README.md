@@ -228,23 +228,35 @@ package); without it the setup can still be checked.
   far its direction passes from the nozzle tip, and warnings. Where the duct is joined
   to a cavity it should not be (the stock Stealthburner's heatsink pocket), close
   that path with a **seal** box under Airflow settings.
-- **Solve airflow** meshes the air around the duct and the nozzle with one hexahedron
-  per voxel and runs steady `simpleFoam` (k-ω SST) at fixed fan flows: 20 % and 50 %
-  of free delivery, then at the operating point those two predict. The pressure each
+- **Solve airflow** meshes the air around the duct and the nozzle with snappyHexMesh:
+  cells fitted to the parts' surfaces, 0.25 mm where the cooling air runs (in and near
+  the duct, around the nozzle), 1 to 2 mm elsewhere. The whole blower outlet is the
+  inlet. It runs steady `simpleFoam` (k-ω SST) at fixed fan flows: 20 % and 50 % of
+  free delivery, then at the operating point those two predict. The pressure each
   flow needs gives the duct curve; where it meets the fan curve is what the fan
-  delivers. Shown there: flow per outlet and the left/right balance, air speed maps
-  1 and 3 mm above the bed, how even the air is around the nozzle, the air speed on
-  the heater block, and the share of the duct where the air stands still.
-  Changing fan type or speed afterwards moves the operating point along the solved
-  curve (the numbers are interpolated between solved flows) without a new solve.
-- Runs use the idle cores (decomposePar, `mpirun ... simpleFoam -parallel`). Above
-  `cfd_max_cells` cells the cells are made coarser, and a run that would need cells too
-  coarse for the outlets is refused; the setup shows the cell count and an estimate
-  of the time first. Cancel stops the solver.
+  delivers. Jets flap a little between iterations, so the numbers are read from the
+  mean of the last 40 % of them. Changing fan type or speed afterwards moves the
+  operating point along the solved curve without a new solve.
+- **Where the fans' air goes** comes from a dye carried with it in the solve, so no
+  duct or outlet has to be recognised: the share of the fans' air that enters the
+  print zone (within 10 mm of the nozzle axis, up to 4 mm above the bed), how much
+  of the air there is fan air and not room air dragged along, and the same around
+  the heater block. Also shown: air speed maps 1 and 3 mm above the bed, how even
+  the air is around the nozzle, the air speed on the heater. The outlets found by
+  shape and their left/right balance are kept as a rough extra: a duct whose mouth
+  is partly open chutes (the Xol's) has most of its air leave outside them.
+- **Air paths** in the 3-D view draws the air's paths from the fan outlets at the
+  operating point, coloured by speed.
+- Runs use the idle cores (decomposePar, `mpirun ... simpleFoam -parallel`). Cancel
+  stops the solver. The Xol with two 4010 blowers is about 410 000 cells and half an
+  hour on two cores.
+- Under Airflow settings the mesh can be switched to **Blocks**: one cube per voxel
+  of the setup grid. It needs no surface fitting and is only a rough preview: walls
+  are staircases, pressure reads high, and only the part of the blower outlet that
+  opens into the recognised duct is used as inlet.
 
-Voxel walls are staircases, so absolute pressure drops read somewhat high; compare
-designs at the same cell size. On a laminar square duct the hexahedral meshes agree
-with theory within 3 %.
+On a laminar square duct the hexahedral meshes agree with theory within 3 %;
+tetrahedral meshes read 27 % high and are not used for solving.
 
 ## Stealthburner + Clockwork 2 against Xol + Sherpa Mini
 
