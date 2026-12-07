@@ -8,3 +8,4 @@ runs/
 
 # web UI sources (fea/ui); the built bundle in fea/tfea/web is committed
 fea/ui/node_modules/
+.claude/worktrees/
