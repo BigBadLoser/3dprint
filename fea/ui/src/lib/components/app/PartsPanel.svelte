@@ -208,6 +208,8 @@
         part={p}
         selected={sel.has(p.id)}
         lead={app.selected === p.id}
+        hidden={app.hidden.has(p.id)}
+        onshow={() => app.show(p.id)}
         withMaterial={g.role === 'mesh'}
         disabled={app.running}
         onpick={(e) => pick(p, e)}

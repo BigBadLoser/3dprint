@@ -60,6 +60,10 @@ class AppState {
     this.hidden = new Set(this.hidden).add(id);
     if (this.selected === id) this.selected = null;
   }
+  show(id: number) {
+    if (!this.hidden.has(id)) return;
+    const h = new Set(this.hidden); h.delete(id); this.hidden = h;
+  }
   /** show only this part; again to bring the rest back */
   isolate(id: number) {
     const others = (this.summary?.parts ?? []).filter((p) => p.role !== 'ground' && p.id !== id).map((p) => p.id);

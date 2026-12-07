@@ -33,10 +33,7 @@
     v.onTheme = () => theme++;
     v.onPick = (p) => {
       app.selected = p ? p.id : null;
-      if (p) {
-        app.openGroups[p.role] = true;
-        requestAnimationFrame(() => document.querySelector(`[data-part="${p.id}"]`)?.scrollIntoView({ block: 'nearest' }));
-      }
+      if (p) app.openGroups[p.role] = true;
     };
     v.onHover = (p, x, y) => (hover = p ? { part: p, x, y, other: false } : null);
     viewer = v;
@@ -239,7 +236,7 @@
     <!-- the hint and the view tools share a row, the tools dropping below the hint when the view is narrow -->
     <div class="pointer-events-none absolute right-2.5 left-2.5 z-10 flex flex-wrap items-start gap-2 {app.comparing ? 'top-11 justify-end' : 'top-2.5'}">
       {#if hint && !app.comparing}
-        <Overlay class="static max-w-[calc(100%-29rem)] min-w-64">{hint}</Overlay>
+        <Overlay class="static max-w-[calc(100%-29rem)] min-w-64 wrap-anywhere">{hint}</Overlay>
       {/if}
       <ViewTools onView={view} onFit={fit} />
     </div>
