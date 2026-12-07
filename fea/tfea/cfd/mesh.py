@@ -37,37 +37,45 @@ class PolyMesh:
 
     def face_geometry(self):
         """Area vectors (normal from owner to neighbour, length = area) and centres of all faces."""
+        got = self.__dict__.get("_face_geometry")
+        if got is not None:
+            return got
         if isinstance(self.faces, np.ndarray):
-            p = self.points[self.faces]
-            c = p.mean(axis=1)
-            k = self.faces.shape[1]
-            s = sum(np.cross(p[:, i] - c, p[:, (i + 1) % k] - c) for i in range(k)) / 2
-            return s, c
+            groups = [(np.arange(len(self.faces)), self.faces)]
+        else:
+            # faces of one vertex count together, so no loop over single faces
+            size = np.fromiter((len(f) for f in self.faces), dtype=np.int64, count=len(self.faces))
+            groups = []
+            for k in np.unique(size):
+                idx = np.flatnonzero(size == k)
+                groups.append((idx, np.array([self.faces[i] for i in idx], dtype=np.int64).reshape(len(idx), k)))
         s, c = np.zeros((len(self.faces), 3)), np.zeros((len(self.faces), 3))
-        for i, f in enumerate(self.faces):
-            p = self.points[f]
-            m = p.mean(0)
-            s[i] = sum(np.cross(p[j] - m, p[(j + 1) % len(f)] - m) for j in range(len(f))) / 2
-            c[i] = m
+        for idx, fa in groups:
+            p = self.points[fa]
+            m = p.mean(axis=1)
+            k = fa.shape[1]
+            s[idx] = sum(np.cross(p[:, i] - m, p[:, (i + 1) % k] - m) for i in range(k)) / 2
+            c[idx] = m
+        self.__dict__["_face_geometry"] = (s, c)
         return s, c
 
     def cell_geometry(self):
         """Cell volumes and centres (from the faces, as OpenFOAM does to first order)."""
+        got = self.__dict__.get("_cell_geometry")
+        if got is not None:
+            return got
         s, c = self.face_geometry()
         n = self.n_cells
         ni = len(self.neighbour)
         # divergence theorem: V = 1/3 sum(x_f . S_f), outward per cell
-        vol = np.zeros(n)
-        np.add.at(vol, self.owner, (c * s).sum(1) / 3)
-        np.add.at(vol, self.neighbour, -(c[:ni] * s[:ni]).sum(1) / 3)
-        cen = np.zeros((n, 3))
-        w = np.zeros(n)
+        fv = (c * s).sum(1) / 3
+        vol = np.bincount(self.owner, fv, n) - np.bincount(self.neighbour, fv[:ni], n)
         a = np.linalg.norm(s, axis=1)
-        np.add.at(cen, self.owner, c * a[:, None])
-        np.add.at(w, self.owner, a)
-        np.add.at(cen, self.neighbour, c[:ni] * a[:ni, None])
-        np.add.at(w, self.neighbour, a[:ni])
-        return vol, cen / w[:, None]
+        w = np.bincount(self.owner, a, n) + np.bincount(self.neighbour, a[:ni], n)
+        cen = np.column_stack([np.bincount(self.owner, c[:, j] * a, n)
+                               + np.bincount(self.neighbour, c[:ni, j] * a[:ni], n) for j in range(3)])
+        self.__dict__["_cell_geometry"] = (vol, cen / w[:, None])
+        return self.__dict__["_cell_geometry"]
 
     def check(self) -> dict:
         """What checkMesh would complain about first: open cells, inside-out faces, bad ordering."""
