@@ -12,11 +12,17 @@ OpenCascade reads the CAD, gmsh meshes it (with MeshFix repairing bad surfaces),
 Needs Python 3.10 to 3.12 and the CalculiX solver (`ccx`) on the PATH.
 
 ```
-sudo apt install calculix-ccx libglu1-mesa      # Debian / Ubuntu
+sudo apt install calculix-ccx python3-venv \
+    libxft2 libxcursor1 libxinerama1 libxrender1 libxfixes3 libglu1-mesa libgl1 libgomp1   # Debian / Ubuntu
 cd fea
-pip install -e .
-python -m tfea                                  # http://127.0.0.1:8765
+python3 -m venv .venv
+.venv/bin/pip install -e .
+.venv/bin/python -m tfea                        # http://127.0.0.1:8765
 ```
+
+The X11 and GL libraries are for gmsh, which links against them even with no window.
+The virtual environment is needed where the system Python refuses `pip install`
+(Debian 12, Ubuntu 23.04 and later).
 
 Projects are stored in `~/.tfea` (change with `--data DIR`).
 
