@@ -208,8 +208,6 @@
   <div bind:this={el} class="relative min-h-0 min-w-0 overflow-hidden" style="background: var(--viewport)" data-testid="viewport">
     {#if app.comparing}
       <Overlay truncate class="top-2.5 left-2.5 max-w-[80%] font-medium" data-testid="compare-label">{app.name(app.id)}</Overlay>
-    {:else if hint}
-      <Overlay class="top-2.5 left-2.5 max-w-[calc(100%-29rem)]">{hint}</Overlay>
     {/if}
     {@render hoverTip(false)}
     {#if app.tab === 'cfd' && app.cfdReport && !app.comparing}
@@ -238,7 +236,13 @@
       {@render hoverTip(true)}
     </div>
   {/if}
-    <ViewTools onView={view} onFit={fit} />
+    <!-- the hint and the view tools share a row, the tools dropping below the hint when the view is narrow -->
+    <div class="pointer-events-none absolute right-2.5 left-2.5 z-10 flex flex-wrap items-start gap-2 {app.comparing ? 'top-11 justify-end' : 'top-2.5'}">
+      {#if hint && !app.comparing}
+        <Overlay class="static max-w-[calc(100%-29rem)] min-w-64">{hint}</Overlay>
+      {/if}
+      <ViewTools onView={view} onFit={fit} />
+    </div>
     {#if app.tab === 'cfd' && app.cfdResults && app.cfdStreams && (app.showStreams || app.comparing)}
       {@const top = streamTop}
       <Overlay small class="right-2.5 bottom-2.5 z-10 w-44" data-testid="stream-legend">

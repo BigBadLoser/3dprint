@@ -40,7 +40,7 @@
   }
 </script>
 
-<Overlay small class="{app.comparing ? 'top-11' : 'top-2.5'} right-2.5 z-10 pointer-events-auto" data-testid="view-tools">
+<Overlay small class="pointer-events-auto static ml-auto" data-testid="view-tools">
   <div class="flex items-center gap-0.5">
     <Tooltip.Root>
       <Tooltip.Trigger>
