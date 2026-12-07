@@ -31,6 +31,7 @@ export class Viewer {
   overlay = new THREE.Group();
   /** airflow tab: fan outlets, duct outlets with where they aim, the solved box */
   cfdGroup = new THREE.Group();
+  private streamBox: THREE.Box3 | null = null;
   /** airflow tab: the air's paths, coloured by speed (one merged line geometry) */
   streamGroup = new THREE.Group();
   /** whether the paths are drawn: the parts are then fainter, so the paths inside the duct show */
@@ -127,8 +128,17 @@ export class Viewer {
   private seeThrough(on: boolean) {
     for (const m of this.partMeshes.values()) {
       const mat = m.material as THREE.MeshStandardMaterial, ghost = m.userData.part.role === 'ignore';
+      // parts the airflow leaves out (unused alternates, the frame) are not drawn there: a CPAP duct shown
+      // next to the blower ducts makes the air's paths look wrong
+      let far = false;
+      if (on && this.streamBox) {
+        // with the air's paths shown, only the parts they pass: the rest of the toolhead hides the ducts
+        if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+        far = !this.streamBox.intersectsBox(m.geometry.boundingBox!.clone().applyMatrix4(m.matrixWorld));
+      }
+      m.visible = !(on && (ghost || far || m.userData.part.role === 'ground'));
       mat.transparent = on || ghost;
-      mat.opacity = ghost ? 0.12 : on ? (this.streamsShown ? 0.07 : 0.28) : 1;
+      mat.opacity = ghost ? 0.12 : on ? (this.streamsShown ? 0.22 : 0.28) : 1;
       mat.depthWrite = !(on || ghost);
       mat.needsUpdate = true;
     }
@@ -138,6 +148,12 @@ export class Viewer {
   buildStreams(st: CfdStreams | null, show: boolean, scale?: number) {
     clearGroup(this.streamGroup);
     this.streamsShown = !!st && show;
+    this.streamBox = null;
+    if (st && show) {
+      const box = new THREE.Box3();
+      for (const l of st.lines) for (const p of l.points) box.expandByPoint(new THREE.Vector3(p[0], p[1], p[2]));
+      if (!box.isEmpty()) this.streamBox = box.expandByScalar(2);
+    }
     this.seeThrough(this.tab === 'cfd');
     if (!st || !show) return;
     let n = 0;
