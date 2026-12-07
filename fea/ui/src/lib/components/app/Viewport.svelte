@@ -2,7 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { toast } from 'svelte-sonner';
   import { app } from '$lib/state.svelte';
-  import { Viewer } from '$lib/viewer';
+  import { Viewer, linkViews } from '$lib/viewer';
   import { fmt, ROLES, ROLE_LABEL, TURBO_CSS } from '$lib/format';
   import type { Results } from '$lib/types';
   import * as Tabs from '$lib/components/ui/tabs';
@@ -13,6 +13,7 @@
   import PlayIcon from '@lucide/svelte/icons/play';
 
   let el: HTMLDivElement;
+  let el2 = $state<HTMLDivElement | undefined>();   // the second view, only while comparing air paths
   let viewer = $state<Viewer | null>(null);
   let theme = $state(0);
   let lastReframe = -1;
@@ -70,9 +71,39 @@
   });
 
   $effect(() => { viewer?.buildCfd(app.cfdReport); theme; });
-  $effect(() => { viewer?.buildStreams(app.cfdResults ? app.cfdStreams : null, app.showStreams); });
+  // one colour scale for both views while comparing, so a colour means the same speed in each
+  const streamTop = $derived(app.comparing ? Math.max(app.cfdStreams?.max_speed ?? 0, app.compareStreams?.max_speed ?? 0) || 1 : app.cfdStreams?.max_speed ?? 0);
+  $effect(() => { viewer?.buildStreams(app.cfdResults ? app.cfdStreams : null, app.showStreams || app.comparing, app.comparing ? streamTop : undefined); });
+
+  // the other project in a second viewer: its parts and paths, camera tied to ours, both centred on their own nozzle
+  $effect(() => {
+    const v = viewer, host = el2, id = app.id, sum = app.summary, oid = app.compareId, osum = app.compareSummary, ost = app.compareStreams;
+    if (!v || !host || !app.comparing || !id || !sum || !oid || !osum || !ost) return;
+    const top = untrack(() => streamTop);
+    const v2 = new Viewer(host);
+    let dead = false, unlink = () => {};
+    v2.setTab('cfd');
+    v2.buildStreams(ost, true, top);
+    Promise.all([v.loadGeometry(id), v2.loadGeometry(oid)]).then(() => {
+      if (dead) return;
+      v2.buildSetup(osum, false);
+      v.buildSetup(sum, false);
+      unlink = linkViews(v, v2, sum.nozzle, osum.nozzle);
+    }).catch((e) => toast.error(e.message));
+    return () => { dead = true; unlink(); v2.dispose(); };
+  });
   $effect(() => { viewer?.select(app.selected); });
-  $effect(() => { viewer?.setTab(app.tab); });
+  $effect(() => {
+    viewer?.setTab(app.tab);
+    if (viewer && app.comparing) viewer.cfdGroup.visible = false;   // the markers belong to one design only
+  });
+  // leaving the side-by-side view: frame the single view again
+  let wasComparing = false;
+  $effect(() => {
+    const on = app.comparing;
+    if (wasComparing && !on) app.reframe++;
+    wasComparing = on;
+  });
   $effect(() => { if (viewer) { viewer.playing = app.playing; viewer.amp = app.amp; } });
 
   const legend = $derived.by(() => {
@@ -108,7 +139,13 @@
       </Tabs.List>
     </Tabs.Root>
     <span class="flex-1"></span>
-    {#if app.tab === 'cfd' && app.cfdStreams && app.cfdResults}
+    {#if app.canCompare}
+      <label class="text-muted-foreground flex items-center gap-2" for="compare-paths">
+        Compare air paths
+        <Switch id="compare-paths" bind:checked={app.compareView} />
+      </label>
+    {/if}
+    {#if app.tab === 'cfd' && app.cfdStreams && app.cfdResults && !app.comparing}
       <label class="text-muted-foreground flex items-center gap-2" for="show-streams">
         Air paths
         <Switch id="show-streams" bind:checked={app.showStreams} />
@@ -124,24 +161,19 @@
       </Button>
     {/if}
   </div>
-  <div bind:this={el} class="relative min-h-0 flex-1 overflow-hidden" style="background: var(--viewport)" data-testid="viewport">
-    {#if hint}
+  <div class="relative grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] gap-px {app.comparing ? 'grid-rows-[repeat(2,minmax(0,1fr))] md:grid-cols-[repeat(2,minmax(0,1fr))] md:grid-rows-[minmax(0,1fr)]' : 'grid-rows-[minmax(0,1fr)]'}" style="background: var(--border)">
+  <div bind:this={el} class="relative min-h-0 min-w-0 overflow-hidden" style="background: var(--viewport)" data-testid="viewport">
+    {#if app.comparing}
+      <div class="bg-card/85 pointer-events-none absolute top-2.5 left-2.5 max-w-[80%] truncate rounded-md px-2.5 py-1.5 font-medium backdrop-blur-sm" data-testid="compare-label">{app.name(app.id)}</div>
+    {:else if hint}
       <div class="bg-card/85 pointer-events-none absolute top-2.5 left-2.5 max-w-[70%] rounded-md px-2.5 py-1.5 backdrop-blur-sm">{hint}</div>
     {/if}
-    {#if app.tab === 'cfd' && app.cfdReport}
+    {#if app.tab === 'cfd' && app.cfdReport && !app.comparing}
       <div class="bg-card/85 pointer-events-none absolute bottom-2.5 left-2.5 flex flex-col gap-1 rounded-md px-2.5 py-2 text-xs backdrop-blur-sm">
         <div class="flex items-center gap-1.5"><i class="inline-block h-0 w-3.5 border-t-2" style="border-color: var(--series-1)"></i>Fan outlet: air into the duct</div>
         <div class="flex items-center gap-1.5"><i class="inline-block h-0 w-3.5 border-t-2" style="border-color: var(--series-2)"></i>Duct outlet, and where it aims on the bed</div>
         <div class="flex items-center gap-1.5"><i class="inline-block h-0 w-3.5 border-t-2" style="border-color: var(--muted-foreground)"></i>Air solved for</div>
         {#if app.cfdReport.seals?.length}<div class="flex items-center gap-1.5"><i class="inline-block h-0 w-3.5 border-t-2" style="border-color: var(--role-fastener)"></i>Seal (closed by hand)</div>{/if}
-      </div>
-    {/if}
-    {#if app.tab === 'cfd' && app.cfdResults && app.cfdStreams && app.showStreams}
-      {@const top = app.cfdStreams.max_speed}
-      <div class="bg-card/85 pointer-events-none absolute right-2.5 bottom-2.5 w-44 rounded-md px-2.5 py-2 text-xs backdrop-blur-sm" data-testid="stream-legend">
-        <div class="mb-1">Air speed along each path</div>
-        <div class="h-2.5 rounded-sm" style="background: {TURBO_CSS}"></div>
-        <div class="mt-0.5 flex justify-between tabular-nums"><span>0</span><span>{fmt(top / 2, 1)}</span><span>{fmt(top, 1)} m/s</span></div>
       </div>
     {/if}
     {#if app.tab === 'setup' && legend.length}
@@ -153,6 +185,20 @@
         {#if app.summary?.sensor}
           <div class="flex items-center gap-1.5"><span class="size-2.5" style="background: var(--marker-sensor)"></span>Accelerometer</div>
         {/if}
+      </div>
+    {/if}
+  </div>
+  {#if app.comparing}
+    <div bind:this={el2} class="relative min-h-0 min-w-0 overflow-hidden" style="background: var(--viewport)" data-testid="viewport-other">
+      <div class="bg-card/85 pointer-events-none absolute top-2.5 left-2.5 max-w-[80%] truncate rounded-md px-2.5 py-1.5 font-medium backdrop-blur-sm" data-testid="compare-label-other">{app.name(app.compareId)}</div>
+    </div>
+  {/if}
+    {#if app.tab === 'cfd' && app.cfdResults && app.cfdStreams && (app.showStreams || app.comparing)}
+      {@const top = streamTop}
+      <div class="bg-card/85 pointer-events-none absolute right-2.5 bottom-2.5 w-44 z-10 rounded-md px-2.5 py-2 text-xs backdrop-blur-sm" data-testid="stream-legend">
+        <div class="mb-1">Air speed along each path{app.comparing ? ' (same scale in both views)' : ''}</div>
+        <div class="h-2.5 rounded-sm" style="background: {TURBO_CSS}"></div>
+        <div class="mt-0.5 flex justify-between tabular-nums"><span>0</span><span>{fmt(top / 2, 1)}</span><span>{fmt(top, 1)} m/s</span></div>
       </div>
     {/if}
   </div>

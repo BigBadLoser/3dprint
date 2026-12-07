@@ -35,6 +35,8 @@ export class Viewer {
   streamGroup = new THREE.Group();
   /** whether the paths are drawn: the parts are then fainter, so the paths inside the duct show */
   streamsShown = false;
+  /** box round the solid parts, as last built (to size a shared camera distance) */
+  bounds = new THREE.Box3();
   partMeshes = new Map<number, THREE.Mesh>();
   geometryFor: string | null = null;
   partGeom = new Map<number, { v: Float32Array; t: Uint32Array }>();
@@ -102,6 +104,15 @@ export class Viewer {
     this.camera.updateProjectionMatrix();
   }
 
+  /** look at `target` from `offset` away (used to line two views up) */
+  look(target: THREE.Vector3, offset: THREE.Vector3, near: number, far: number) {
+    this.controls.target.copy(target);
+    this.camera.position.copy(target).add(offset);
+    this.camera.near = near; this.camera.far = far;
+    this.camera.updateProjectionMatrix();
+    this.controls.update();
+  }
+
   setTab(tab: 'setup' | 'results' | 'cfd') {
     this.tab = tab;
     this.setupGroup.visible = tab !== 'results';
@@ -123,15 +134,15 @@ export class Viewer {
     }
   }
 
-  /** The air's paths as one set of line segments with a colour per vertex (speed on the turbo scale, 0 to max_speed); null or hidden clears them. */
-  buildStreams(st: CfdStreams | null, show: boolean) {
+  /** The air's paths as one set of line segments with a colour per vertex (speed on the turbo scale, 0 to `scale`, by default the paths' own max_speed); null or hidden clears them. */
+  buildStreams(st: CfdStreams | null, show: boolean, scale?: number) {
     clearGroup(this.streamGroup);
     this.streamsShown = !!st && show;
     this.seeThrough(this.tab === 'cfd');
     if (!st || !show) return;
     let n = 0;
     for (const l of st.lines) n += Math.max(0, l.points.length - 1);
-    const pos = new Float32Array(n * 6), col = new Float32Array(n * 6), top = st.max_speed || 1;
+    const pos = new Float32Array(n * 6), col = new Float32Array(n * 6), top = scale || st.max_speed || 1;
     let k = 0;
     for (const l of st.lines) {
       for (let i = 0; i + 1 < l.points.length; i++) {
@@ -265,6 +276,7 @@ export class Viewer {
       marker(new THREE.SphereGeometry(1.6, 16, 12), o, color('--role-carriage'));
     }
     if (s.sensor?.point) marker(new THREE.BoxGeometry(3.2, 3.2, 3.2), s.sensor.point, color('--marker-sensor', '#a347e0'));
+    this.bounds = box;
     if (reframe && !box.isEmpty()) this.frame(box);
     this.seeThrough(this.tab === 'cfd');
   }
@@ -356,4 +368,29 @@ export class Viewer {
     }
     this.renderer.render(this.scene, this.camera);
   };
+}
+
+/**
+ * Two views of two toolheads that move together: whatever one camera does (orbit, zoom, pan) the other does
+ * the same, each measured from its own nozzle, so the nozzles stay at the same place on screen.
+ * Both start at the same distance, wide enough for the bigger of the two. Returns the undo.
+ */
+export function linkViews(a: Viewer, b: Viewer, na: Vec3, nb: Vec3) {
+  const A = new THREE.Vector3(...na), B = new THREE.Vector3(...nb);
+  const reach = (v: Viewer, n: THREE.Vector3) => v.bounds.isEmpty() ? 50 : v.bounds.getCenter(new THREE.Vector3()).distanceTo(n) + v.bounds.getSize(new THREE.Vector3()).length() / 2;
+  const r = Math.max(reach(a, A), reach(b, B), 20);
+  const offset = new THREE.Vector3(-1.2, -1.6, 0.9).normalize().multiplyScalar(r * 2.3);
+  a.look(A, offset, r / 50, r * 40); b.look(B, offset, r / 50, r * 40);
+  let busy = false;
+  const follow = (from: Viewer, to: Viewer, nf: THREE.Vector3, nt: THREE.Vector3) => () => {
+    if (busy) return;
+    busy = true;
+    const off = from.camera.position.clone().sub(from.controls.target);
+    to.look(from.controls.target.clone().sub(nf).add(nt), off, from.camera.near, from.camera.far);
+    busy = false;
+  };
+  const ab = follow(a, b, A, B), ba = follow(b, a, B, A);
+  a.controls.addEventListener('change', ab);
+  b.controls.addEventListener('change', ba);
+  return () => { a.controls.removeEventListener('change', ab); b.controls.removeEventListener('change', ba); };
 }

@@ -65,7 +65,7 @@
     ['Left / right', 'share left minus share right; 0 is even', (r) => r.metrics.outlets.left_right_balance, (v) => `${v > 0 ? '+' : ''}${fmt(100 * v, 0)} %`, false],
     ['Speed at 1 mm', 'mean air speed 2–10 mm from the nozzle, 1 mm above the bed', (r) => r.metrics.nozzle[0]?.mean_speed ?? null, (v) => `${fmt(v, 2)} m/s`, true],
     ['Speed at 3 mm', 'the same, 3 mm above the bed', (r) => r.metrics.nozzle[1]?.mean_speed ?? null, (v) => `${fmt(v, 2)} m/s`, true],
-    ['Evenness at 1 mm', 'weakest direction around the nozzle ÷ strongest', (r) => r.metrics.nozzle[0]?.evenness ?? null, (v) => pct(v), true],
+    ['Evenness at 1 mm', 'weakest of 8 directions around the nozzle, as a share of the strongest', (r) => r.metrics.nozzle[0]?.evenness ?? null, (v) => pct(v), true],
     ['Air on the heater', 'mean speed within 1.5 mm of the hotend\'s lowest 15 mm', (r) => r.metrics.heater.mean_speed, (v) => `${fmt(v, 2)} m/s`, false],
     ['Still air in the duct', 'share of the duct where air moves at under a tenth of the outlet speed', (r) => r.metrics.duct.dead_fraction, (v) => pct(v), false],
   ];

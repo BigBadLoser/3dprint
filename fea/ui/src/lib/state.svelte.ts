@@ -19,6 +19,16 @@ class AppState {
   cfdStreams = $state.raw<CfdStreams | null>(null);
   showStreams = $state(true);   // draw the air paths in the 3D view
   compareCfd = $state.raw<CfdResults | null>(null);
+  /** the other project's parts summary (for its nozzle) and air paths, for the side-by-side air paths view */
+  compareSummary = $state.raw<Summary | null>(null);
+  compareStreams = $state.raw<CfdStreams | null>(null);
+  /** the user has switched on the side-by-side air paths view */
+  compareView = $state(false);
+  /** both projects have air paths to put side by side (airflow tab) */
+  get canCompare() {
+    return this.tab === 'cfd' && !!(this.compareId && this.cfdResults && this.cfdStreams && this.compareCfd && this.compareStreams && this.compareSummary);
+  }
+  get comparing() { return this.compareView && this.canCompare; }
   /** which of the two nozzle planes the airflow maps show */
   plane = $state(0);
   status = $state<Status | null>(null);
@@ -62,7 +72,7 @@ class AppState {
     this.selected = null; this.mode = 0; this.lastState = null; this.tab = keepTab ? 'cfd' : 'setup';
     this.status = this.project?.status ?? null;
     this.where = { x: null, y: null };
-    if (this.compareId === id) { this.compareId = null; this.compare = null; this.compareCfd = null; }
+    if (this.compareId === id) { this.compareId = null; this.compare = null; this.compareCfd = null; this.compareSummary = null; this.compareStreams = null; this.compareView = false; }
     localStorage.setItem('tfea-project', id);
     await this.load(true).catch((e) => toast.error(e.message));
     await this.poll();
@@ -99,12 +109,15 @@ class AppState {
 
   async setCompare(id: string | null) {
     this.compareId = id;
-    const [res, cfd] = id ? await Promise.all([
+    this.compareView = false;
+    const [res, cfd, sum, streams] = id ? await Promise.all([
       api<Results>(`projects/${id}/results`).catch(() => null),
       api<CfdResults>(`projects/${id}/cfd/results`).catch(() => null),
-    ]) : [null, null];
+      api<{ summary: Summary | null }>(`projects/${id}/summary`).then((r) => r.summary).catch(() => null),
+      api<CfdStreams>(`projects/${id}/cfd/streams`).catch(() => null),
+    ]) : [null, null, null, null];
     if (id !== this.compareId) return;
-    this.compare = res; this.compareCfd = cfd;
+    this.compare = res; this.compareCfd = cfd; this.compareSummary = sum; this.compareStreams = cfd ? streams : null;
   }
 
   async poll() {
@@ -235,7 +248,7 @@ class AppState {
       await api(`projects/${p.id}`, { method: 'DELETE' });
     } catch (e) { toast.error((e as Error).message); return; }
     this.projects = this.projects.filter((x) => x.id !== p.id);
-    if (this.compareId === p.id) { this.compareId = null; this.compare = null; this.compareCfd = null; }
+    if (this.compareId === p.id) { this.compareId = null; this.compare = null; this.compareCfd = null; this.compareSummary = null; this.compareStreams = null; this.compareView = false; }
     this.id = null; this.summary = null; this.setup = null; this.results = null; this.status = null;
     if (this.projects.length) await this.open(this.projects[0].id);
   }
