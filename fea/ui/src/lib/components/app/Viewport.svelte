@@ -9,6 +9,9 @@
   import { Slider } from '$lib/components/ui/slider';
   import { Button } from '$lib/components/ui/button';
   import { Switch } from '$lib/components/ui/switch';
+  import { Label } from '$lib/components/ui/label';
+  import Overlay from './parts/Overlay.svelte';
+  import Swatch from './parts/Swatch.svelte';
   import PauseIcon from '@lucide/svelte/icons/pause';
   import PlayIcon from '@lucide/svelte/icons/play';
 
@@ -140,22 +143,22 @@
     </Tabs.Root>
     <span class="flex-1"></span>
     {#if app.canCompare}
-      <label class="text-muted-foreground flex items-center gap-2" for="compare-paths">
+      <Label for="compare-paths">
         Compare air paths
         <Switch id="compare-paths" bind:checked={app.compareView} />
-      </label>
+      </Label>
     {/if}
     {#if app.tab === 'cfd' && app.cfdStreams && app.cfdResults && !app.comparing}
-      <label class="text-muted-foreground flex items-center gap-2" for="show-streams">
+      <Label for="show-streams">
         Air paths
         <Switch id="show-streams" bind:checked={app.showStreams} />
-      </label>
+      </Label>
     {/if}
     {#if app.tab === 'results'}
-      <label class="text-muted-foreground flex items-center gap-2" for="exaggeration">
+      <Label for="exaggeration">
         Exaggeration
         <Slider id="exaggeration" type="single" min={0.2} max={3} step={0.1} bind:value={app.amp} class="w-32" aria-label="Exaggeration" />
-      </label>
+      </Label>
       <Button variant="ghost" size="sm" onclick={() => (app.playing = !app.playing)}>
         {#if app.playing}<PauseIcon />Pause{:else}<PlayIcon />Play{/if}
       </Button>
@@ -164,42 +167,42 @@
   <div class="relative grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] gap-px {app.comparing ? 'grid-rows-[repeat(2,minmax(0,1fr))] md:grid-cols-[repeat(2,minmax(0,1fr))] md:grid-rows-[minmax(0,1fr)]' : 'grid-rows-[minmax(0,1fr)]'}" style="background: var(--border)">
   <div bind:this={el} class="relative min-h-0 min-w-0 overflow-hidden" style="background: var(--viewport)" data-testid="viewport">
     {#if app.comparing}
-      <div class="bg-card/85 pointer-events-none absolute top-2.5 left-2.5 max-w-[80%] truncate rounded-md px-2.5 py-1.5 font-medium backdrop-blur-sm" data-testid="compare-label">{app.name(app.id)}</div>
+      <Overlay truncate class="top-2.5 left-2.5 max-w-[80%] font-medium" data-testid="compare-label">{app.name(app.id)}</Overlay>
     {:else if hint}
-      <div class="bg-card/85 pointer-events-none absolute top-2.5 left-2.5 max-w-[70%] rounded-md px-2.5 py-1.5 backdrop-blur-sm">{hint}</div>
+      <Overlay class="top-2.5 left-2.5 max-w-[70%]">{hint}</Overlay>
     {/if}
     {#if app.tab === 'cfd' && app.cfdReport && !app.comparing}
-      <div class="bg-card/85 pointer-events-none absolute bottom-2.5 left-2.5 flex flex-col gap-1 rounded-md px-2.5 py-2 text-xs backdrop-blur-sm">
-        <div class="flex items-center gap-1.5"><i class="inline-block h-0 w-3.5 border-t-2" style="border-color: var(--series-1)"></i>Fan outlet: air into the duct</div>
-        <div class="flex items-center gap-1.5"><i class="inline-block h-0 w-3.5 border-t-2" style="border-color: var(--series-2)"></i>Duct outlet, and where it aims on the bed</div>
-        <div class="flex items-center gap-1.5"><i class="inline-block h-0 w-3.5 border-t-2" style="border-color: var(--muted-foreground)"></i>Air solved for</div>
-        {#if app.cfdReport.seals?.length}<div class="flex items-center gap-1.5"><i class="inline-block h-0 w-3.5 border-t-2" style="border-color: var(--role-fastener)"></i>Seal (closed by hand)</div>{/if}
-      </div>
+      <Overlay small class="bottom-2.5 left-2.5">
+        <Swatch kind="line" color="var(--series-1)">Fan outlet: air into the duct</Swatch>
+        <Swatch kind="line" color="var(--series-2)">Duct outlet, and where it aims on the bed</Swatch>
+        <Swatch kind="line" color="var(--muted-foreground)">Air solved for</Swatch>
+        {#if app.cfdReport.seals?.length}<Swatch kind="line" color="var(--role-fastener)">Seal (closed by hand)</Swatch>{/if}
+      </Overlay>
     {/if}
     {#if app.tab === 'setup' && legend.length}
-      <div class="bg-card/85 pointer-events-none absolute bottom-2.5 left-2.5 flex flex-col gap-1 rounded-md px-2.5 py-2 text-xs backdrop-blur-sm">
+      <Overlay small class="bottom-2.5 left-2.5">
         {#each legend as r (r)}
-          <div class="flex items-center gap-1.5"><span class="size-2.5 rounded-[2px]" style="background: var(--role-{r})"></span>{ROLE_LABEL[r]}</div>
+          <Swatch color="var(--role-{r})">{ROLE_LABEL[r]}</Swatch>
         {/each}
-        <div class="flex items-center gap-1.5"><span class="size-2.5 rounded-full" style="background: var(--marker-nozzle)"></span>Nozzle</div>
+        <Swatch kind="dot" color="var(--marker-nozzle)">Nozzle</Swatch>
         {#if app.summary?.sensor}
-          <div class="flex items-center gap-1.5"><span class="size-2.5" style="background: var(--marker-sensor)"></span>Accelerometer</div>
+          <Swatch color="var(--marker-sensor)">Accelerometer</Swatch>
         {/if}
-      </div>
+      </Overlay>
     {/if}
   </div>
   {#if app.comparing}
     <div bind:this={el2} class="relative min-h-0 min-w-0 overflow-hidden" style="background: var(--viewport)" data-testid="viewport-other">
-      <div class="bg-card/85 pointer-events-none absolute top-2.5 left-2.5 max-w-[80%] truncate rounded-md px-2.5 py-1.5 font-medium backdrop-blur-sm" data-testid="compare-label-other">{app.name(app.compareId)}</div>
+      <Overlay truncate class="top-2.5 left-2.5 max-w-[80%] font-medium" data-testid="compare-label-other">{app.name(app.compareId)}</Overlay>
     </div>
   {/if}
     {#if app.tab === 'cfd' && app.cfdResults && app.cfdStreams && (app.showStreams || app.comparing)}
       {@const top = streamTop}
-      <div class="bg-card/85 pointer-events-none absolute right-2.5 bottom-2.5 w-44 z-10 rounded-md px-2.5 py-2 text-xs backdrop-blur-sm" data-testid="stream-legend">
-        <div class="mb-1">Air speed along each path{app.comparing ? ' (same scale in both views)' : ''}</div>
+      <Overlay small class="right-2.5 bottom-2.5 z-10 w-44" data-testid="stream-legend">
+        <div>Air speed along each path{app.comparing ? ' (same scale in both views)' : ''}</div>
         <div class="h-2.5 rounded-sm" style="background: {TURBO_CSS}"></div>
-        <div class="mt-0.5 flex justify-between tabular-nums"><span>0</span><span>{fmt(top / 2, 1)}</span><span>{fmt(top, 1)} m/s</span></div>
-      </div>
+        <div class="flex justify-between tabular-nums"><span>0</span><span>{fmt(top / 2, 1)}</span><span>{fmt(top, 1)} m/s</span></div>
+      </Overlay>
     {/if}
   </div>
 </section>

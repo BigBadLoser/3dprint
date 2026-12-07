@@ -11,6 +11,8 @@
 <script lang="ts">
   import { fmt } from '$lib/format';
   import type { CfdPlane } from '$lib/types';
+  import Hint from './parts/Hint.svelte';
+  import SectionHeading from './parts/SectionHeading.svelte';
 
   /** `vmax`: the speed drawn darkest, shared between maps that are compared */
   let { plane, vmax, title }: { plane: CfdPlane; vmax: number; title: string } = $props();
@@ -54,8 +56,8 @@
   const px = (mm: number) => ((mm + half + plane.step / 2) / ((plane.nx) * plane.step)) * S;
 </script>
 
-<figure class="m-0" bind:clientWidth={width}>
-  <figcaption class="mb-1 text-xs font-semibold">{title}</figcaption>
+<figure bind:clientWidth={width}>
+  <SectionHeading as="figcaption" sub class="mb-1 text-xs">{title}</SectionHeading>
   <div class="relative" style="width: {S}px; height: {S}px">
     <canvas
       bind:this={canvas}
@@ -73,9 +75,9 @@
       <text x="4" y="12" class="fill-muted-foreground text-[10px]">↑ Y · {fmt(2 * half, 0)} mm across</text>
     </svg>
   </div>
-  <div class="text-muted-foreground mt-1 h-4 text-xs tabular-nums">
+  <Hint as="div" class="mt-1 h-4 tabular-nums">
     {#if hover}
       {fmt(hover.x, 1)}, {fmt(hover.y, 1)} mm from the nozzle: {hover.v == null ? 'solid (part or hotend)' : `${fmt(hover.v, 2)} m/s`}
     {/if}
-  </div>
+  </Hint>
 </figure>

@@ -5,6 +5,7 @@
   import * as AlertDialog from '$lib/components/ui/alert-dialog';
   import { Button, buttonVariants } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
+  import { Label } from '$lib/components/ui/label';
   import UploadIcon from '@lucide/svelte/icons/upload';
 
   let { onUpload }: { onUpload: () => void } = $props();
@@ -29,12 +30,12 @@
 </script>
 
 <header class="bg-card flex flex-wrap items-center gap-3 border-b px-3 py-2">
-  <h1 class="mr-2 text-[15px] font-semibold">Toolhead FEA</h1>
+  <h1 class="mr-2 text-base font-semibold">Toolhead FEA</h1>
   {#if app.projects.length}
-    <div class="text-muted-foreground flex items-center gap-1.5">
-      <span id="design-label">Design</span>
+    <div class="flex items-center gap-2">
+      <Label id="design-label">Design</Label>
       <Select.Root type="single" value={app.id ?? undefined} onValueChange={(v) => v && v !== app.id && app.open(v)}>
-        <Select.Trigger size="sm" class="max-w-72 min-w-44 text-foreground" aria-labelledby="design-label">
+        <Select.Trigger size="sm" class="max-w-72 min-w-44" aria-labelledby="design-label">
           <span class="truncate">{app.project?.name || app.id}</span>
         </Select.Trigger>
         <Select.Content>
@@ -45,14 +46,14 @@
   {/if}
   <Button size="sm" onclick={onUpload}><UploadIcon />Upload STEP…</Button>
   {#if app.projects.length}
-    <div class="text-muted-foreground flex items-center gap-1.5">
-      <span id="compare-label">Compare with</span>
+    <div class="flex items-center gap-2">
+      <Label id="compare-label">Compare with</Label>
       <Select.Root
         type="single"
         value={app.compareId ?? NONE}
         onValueChange={(v) => app.setCompare(v && v !== NONE ? v : null)}
       >
-        <Select.Trigger size="sm" class="max-w-72 min-w-36 text-foreground" aria-labelledby="compare-label">
+        <Select.Trigger size="sm" class="max-w-72 min-w-36" aria-labelledby="compare-label">
           <span class="truncate">{app.compareId ? app.name(app.compareId) : '—'}</span>
         </Select.Trigger>
         <Select.Content>

@@ -3,6 +3,9 @@
   import { axisName, fmt } from '$lib/format';
   import type { Mode } from '$lib/types';
   import * as Table from '$lib/components/ui/table';
+  import * as Tooltip from '$lib/components/ui/tooltip';
+  import DataTable from './parts/DataTable.svelte';
+  import Hint from './parts/Hint.svelte';
 
   const res = $derived(app.results);
   const cmp = $derived(app.compare);
@@ -41,44 +44,51 @@
 </script>
 
 {#if res}
-  <Table.Root class="text-[13px]">
+  <DataTable>
     <Table.Header>
       <Table.Row>
-        <Table.Head class="h-7 px-1 text-right">#</Table.Head>
-        <Table.Head class="h-7 px-1 text-right">Hz</Table.Head>
-        {#if cmp}<Table.Head class="h-7 px-1 text-right" title="The compared design's mode that moves the same way, if it has one">vs compare</Table.Head>{/if}
-        <Table.Head class="h-7 px-1">Nozzle moves</Table.Head>
+        <Table.Head data-num>#</Table.Head>
+        <Table.Head data-num>Hz</Table.Head>
+        {#if cmp}
+          <Table.Head data-num>
+            <Tooltip.Root>
+              <Tooltip.Trigger class="cursor-help">vs compare</Tooltip.Trigger>
+              <Tooltip.Content class="max-w-64">The compared design's mode that moves the same way, if it has one</Tooltip.Content>
+            </Tooltip.Root>
+          </Table.Head>
+        {/if}
+        <Table.Head>Nozzle moves</Table.Head>
       </Table.Row>
     </Table.Header>
     <Table.Body>
       {#each res.modes as m, k (k)}
         {@const other = pairs.get(k)}
         <Table.Row
-          class="cursor-pointer {k === app.mode ? 'bg-muted' : ''}"
+          class="cursor-pointer"
           data-state={k === app.mode ? 'selected' : undefined}
           tabindex={0}
           aria-label="Show mode {m.index}"
           onclick={() => app.showMode(k)}
           onkeydown={(e: KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); app.showMode(k); } }}
         >
-          <Table.Cell class="px-1 py-1 text-right align-top tabular-nums">{m.index}</Table.Cell>
-          <Table.Cell class="px-1 py-1 text-right align-top tabular-nums">{fmt(m.freq_hz)}</Table.Cell>
+          <Table.Cell data-num class="align-top">{m.index}</Table.Cell>
+          <Table.Cell data-num class="align-top">{fmt(m.freq_hz)}</Table.Cell>
           {#if cmp}
-            <Table.Cell class="px-1 py-1 text-right align-top whitespace-nowrap tabular-nums">
+            <Table.Cell data-num class="align-top">
               {#if other}
                 {fmt(other.freq_hz)}
-                <span class="text-muted-foreground text-xs">({m.freq_hz >= other.freq_hz ? '+' : ''}{fmt(100 * (m.freq_hz / other.freq_hz - 1), 0)}%)</span>
+                <Hint as="span">({m.freq_hz >= other.freq_hz ? '+' : ''}{fmt(100 * (m.freq_hz / other.freq_hz - 1), 0)}%)</Hint>
               {:else}
-                <span class="text-muted-foreground" title="No mode of the compared design moves like this one">—</span>
+                <Hint as="span" title="No mode of the compared design moves like this one">—</Hint>
               {/if}
             </Table.Cell>
           {/if}
-          <Table.Cell class="px-1 py-1 align-top whitespace-normal">
+          <Table.Cell class="align-top whitespace-normal">
             {dirText(m)}
-            <div class="text-muted-foreground text-xs [overflow-wrap:anywhere]">Flexing: {energy(m)}</div>
+            <Hint as="div" class="[overflow-wrap:anywhere]">Flexing: {energy(m)}</Hint>
           </Table.Cell>
         </Table.Row>
       {/each}
     </Table.Body>
-  </Table.Root>
+  </DataTable>
 {/if}

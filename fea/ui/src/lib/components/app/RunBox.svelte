@@ -3,6 +3,7 @@
   import { fmt } from '$lib/format';
   import { Button } from '$lib/components/ui/button';
   import JobLog from './JobLog.svelte';
+  import Notice from './parts/Notice.svelte';
 
   const LABEL: Record<string, string> = { ingest: 'Reading the assembly', refresh: 'Updating detection', run: 'Analysing', fit: 'Fitting', cfd_setup: 'Checking airflow setup', cfd: 'Solving airflow' };
 
@@ -21,29 +22,22 @@
 
 <section class="flex flex-col gap-2" aria-live="polite">
   <div class="flex items-center gap-3">
-    <div class="flex-1 {st?.state === 'error' ? 'text-destructive' : ''}" data-testid="status-line">{line}</div>
+    {#if st?.state === 'error'}
+      <Notice tone="error" class="flex-1" data-testid="status-line">{line}</Notice>
+    {:else}
+      <div class="flex-1" data-testid="status-line">{line}</div>
+    {/if}
     <Button disabled={running || !app.summary} onclick={() => app.run()}>{app.results ? 'Run again' : 'Run analysis'}</Button>
   </div>
   {#if stale === 'full'}
-    <p class="text-xs text-amber-700 dark:text-amber-400" data-testid="stale">These results are from before your last changes to the parts or the mesh. Run again to update them.</p>
+    <Notice data-testid="stale">These results are from before your last changes to the parts or the mesh. Run again to update them.</Notice>
   {:else if stale === 'fast'}
-    <p class="flex items-center gap-2 text-xs text-amber-700 dark:text-amber-400" data-testid="stale">
-      <span class="flex-1">These results do not include the latest assumptions. Updating takes a few seconds.</span>
-      <Button variant="outline" size="xs" onclick={() => app.update()}>Update</Button>
-    </p>
+    <Notice data-testid="stale">
+      These results do not include the latest assumptions. Updating takes a few seconds.
+      {#snippet action()}<Button variant="outline" size="xs" onclick={() => app.update()}>Update</Button>{/snippet}
+    </Notice>
   {/if}
-  {#if running}
-    <div class="bg-muted relative h-1 overflow-hidden rounded-full" role="progressbar" aria-label="Working">
-      <div class="progress-bar bg-primary absolute inset-y-0 w-1/3 rounded-full"></div>
-    </div>
-    <JobLog status={st} />
-  {:else if st?.state === 'error'}
+  {#if running || st?.state === 'error'}
     <JobLog status={st} />
   {/if}
 </section>
-
-<style>
-  .progress-bar { animation: slide 1.4s ease-in-out infinite; }
-  @keyframes slide { from { left: -33%; } to { left: 100%; } }
-  @media (prefers-reduced-motion: reduce) { .progress-bar { animation: none; left: 0; width: 100%; opacity: .5; } }
-</style>

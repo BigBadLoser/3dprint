@@ -10,6 +10,9 @@
 
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import Hint from './parts/Hint.svelte';
+  import SectionHeading from './parts/SectionHeading.svelte';
+  import Swatch from './parts/Swatch.svelte';
   import { fmt } from '$lib/format';
 
   let { title, freq, series, log = false, controls }:
@@ -140,15 +143,15 @@
   const value = (v: number) => (Number.isFinite(v) ? `${fmt(v, v < 0.1 ? 3 : 2)}×` : '—');
 </script>
 
-<figure class="m-0" bind:clientWidth={width}>
-  <figcaption class="mb-1 font-semibold">{title}</figcaption>
+<figure bind:clientWidth={width}>
+  <SectionHeading as="figcaption" sub class="mb-1">{title}</SectionHeading>
   {@render controls?.()}
   {#if series.length > 1}
-    <div class="text-muted-foreground mb-0.5 flex flex-wrap gap-x-3 text-xs">
+    <Hint as="div" class="mb-0.5 flex flex-wrap gap-x-3">
       {#each series as s (s.name + s.color)}
-        <span class="inline-flex items-center gap-1"><i class="inline-block h-0 w-3.5 border-t-2" style="border-color: {s.color}"></i>{s.name}</span>
+        <Swatch kind="line" color={s.color}>{s.name}</Swatch>
       {/each}
-    </div>
+    </Hint>
   {/if}
   <div class="relative">
     <svg
@@ -199,16 +202,15 @@
     </svg>
     {#if hover != null}
       <div
-        class="bg-popover text-popover-foreground pointer-events-none absolute top-2 z-10 rounded-md border px-2 py-1 text-xs whitespace-nowrap shadow-md"
+        class="bg-popover text-popover-foreground pointer-events-none absolute top-2 z-10 flex flex-col rounded-md border px-2 py-1 text-xs whitespace-nowrap shadow-md"
         style={tipLeft > W / 2 ? `right: ${W - tipLeft + 8}px` : `left: ${tipLeft + 8}px`}
       >
         <div class="font-semibold tabular-nums">{fmt(freq[hover], 0)} Hz</div>
         {#each series as s (s.name + s.color)}
-          <div class="flex items-center gap-1.5">
-            <i class="inline-block h-0 w-3 border-t-2" style="border-color: {s.color}"></i>
+          <Swatch kind="line" color={s.color}>
             <span class="font-semibold tabular-nums">{value(s.y[hover])}</span>
             <span class="text-muted-foreground">{s.name}</span>
-          </div>
+          </Swatch>
         {/each}
       </div>
     {/if}

@@ -4,7 +4,11 @@
   import type { Part, Role } from '$lib/types';
   import * as Collapsible from '$lib/components/ui/collapsible';
   import { Input } from '$lib/components/ui/input';
+  import * as NativeSelect from '$lib/components/ui/native-select';
   import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
+  import Hint from './parts/Hint.svelte';
+  import SectionHeading from './parts/SectionHeading.svelte';
+  import Swatch from './parts/Swatch.svelte';
 
   let query = $state('');
 
@@ -46,7 +50,7 @@
 
 <aside class="bg-card flex min-h-0 flex-col overflow-y-auto border-r">
   <div class="bg-card sticky top-0 z-10 flex items-center gap-2 px-2.5 pt-2.5 pb-1.5">
-    <h2 class="text-muted-foreground text-xs font-semibold tracking-wide uppercase">Parts</h2>
+    <SectionHeading>Parts</SectionHeading>
     <Input type="search" placeholder="Filter" bind:value={query} class="h-8 flex-1" aria-label="Filter parts" />
   </div>
   <div class="px-1.5 pb-3">
@@ -54,8 +58,7 @@
       <Collapsible.Root open={isOpen(g.role, g.rows.length)} onOpenChange={(o) => (app.openGroups[g.role] = o)}>
         <Collapsible.Trigger class="hover:bg-muted group flex w-full items-center gap-1.5 rounded-md px-1 py-1.5 text-left font-semibold">
           <ChevronRightIcon class="text-muted-foreground size-3.5 transition-transform group-data-[state=open]:rotate-90" />
-          <span class="size-2.5 flex-none rounded-[2px]" style="background: var(--role-{g.role})"></span>
-          {ROLE_LABEL[g.role]}
+          <Swatch color="var(--role-{g.role})">{ROLE_LABEL[g.role]}</Swatch>
           <span class="text-muted-foreground ml-auto font-normal whitespace-nowrap tabular-nums">{g.all.length} · {fmt(g.mass, 0)} g</span>
         </Collapsible.Trigger>
         <Collapsible.Content>
@@ -66,31 +69,33 @@
               tabindex="-1"
               aria-selected={app.selected === p.id}
               data-part={p.id}
-              class="hover:bg-muted grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1.5 rounded-sm py-0.5 pr-1 pl-6 {app.selected === p.id ? 'bg-muted' : ''}"
+              class="hover:bg-muted aria-selected:bg-muted grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1.5 rounded-sm py-0.5 pr-1 pl-6 [&_select]:h-6 [&_select]:py-0 [&_select]:pr-5 [&_select]:pl-1.5 [&_select]:text-xs [&_svg]:right-1 [&_svg]:size-3"
               title={`${p.path.join(' / ')}\n${p.reason}`}
               onclick={(e) => { if ((e.target as HTMLElement).tagName !== 'SELECT') app.selected = p.id; }}
             >
               <span class="cursor-pointer truncate">{p.name}</span>
-              <span class="text-muted-foreground tabular-nums">{fmt(p.mass_g)} g</span>
-              <select
-                class="border-input bg-background dark:bg-input/30 h-6 max-w-[88px] rounded-sm border px-1 text-xs"
+              <Hint as="span" class="tabular-nums">{fmt(p.mass_g)} g</Hint>
+              <NativeSelect.Root
+                size="sm"
+                class="w-[88px]"
                 aria-label="Role of {p.name}"
                 value={p.role}
                 disabled={app.running}
                 onchange={(e) => setRole(p, (e.currentTarget as HTMLSelectElement).value as Role)}
               >
-                {#each ROLES as r (r)}<option value={r}>{r}</option>{/each}
-              </select>
+                {#each ROLES as r (r)}<NativeSelect.Option value={r}>{r}</NativeSelect.Option>{/each}
+              </NativeSelect.Root>
               {#if p.role === 'mesh'}
-                <select
-                  class="border-input bg-background dark:bg-input/30 col-start-3 h-6 max-w-[88px] rounded-sm border px-1 text-xs"
+                <NativeSelect.Root
+                  size="sm"
+                  class="col-start-3 w-[88px]"
                   aria-label="Material of {p.name}"
                   value={p.material ?? 'printed'}
                   disabled={app.running}
                   onchange={(e) => setMaterial(p, (e.currentTarget as HTMLSelectElement).value)}
                 >
-                  {#each MATERIALS as [k, label] (k)}<option value={k}>{label}</option>{/each}
-                </select>
+                  {#each MATERIALS as [k, label] (k)}<NativeSelect.Option value={k}>{label}</NativeSelect.Option>{/each}
+                </NativeSelect.Root>
               {/if}
             </div>
           {/each}

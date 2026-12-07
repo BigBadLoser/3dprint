@@ -1,6 +1,9 @@
 <script lang="ts">
   import { fmt } from '$lib/format';
   import type { CfdFanResult } from '$lib/types';
+  import Hint from './parts/Hint.svelte';
+  import SectionHeading from './parts/SectionHeading.svelte';
+  import Swatch from './parts/Swatch.svelte';
 
   /** each set: one design's fans, drawn in one colour */
   let { sets }: { sets: { name: string; color: string; fans: CfdFanResult[] }[] } = $props();
@@ -36,16 +39,16 @@
   };
 </script>
 
-<figure class="m-0" bind:clientWidth={width}>
-  <figcaption class="mb-1 font-semibold">Fan and duct: where they meet is what the fan delivers
-    <span class="text-muted-foreground block text-xs font-normal">pressure (Pa) against flow through each fan (L/min)</span></figcaption>
-  <div class="text-muted-foreground mb-0.5 flex flex-wrap gap-x-3 text-xs">
-    <span class="inline-flex items-center gap-1"><i class="inline-block h-0 w-3.5 border-t-2 border-current"></i>fan curve</span>
-    <span class="inline-flex items-center gap-1"><i class="inline-block h-0 w-3.5 border-t-2 border-dashed border-current"></i>pressure the duct needs</span>
+<figure bind:clientWidth={width}>
+  <SectionHeading as="figcaption" sub class="mb-1">Fan and duct: where they meet is what the fan delivers
+    <Hint as="span" class="block font-normal">pressure (Pa) against flow through each fan (L/min)</Hint></SectionHeading>
+  <Hint as="div" class="mb-0.5 flex flex-wrap gap-x-3">
+    <Swatch kind="line" color="currentColor">fan curve</Swatch>
+    <Swatch kind="line" dashed color="currentColor">pressure the duct needs</Swatch>
     {#each sets as s (s.name + s.color)}
-      <span class="inline-flex items-center gap-1"><i class="inline-block size-2.5 rounded-full" style="background: {s.color}"></i>{s.name}</span>
+      <Swatch kind="dot" color={s.color}>{s.name}</Swatch>
     {/each}
-  </div>
+  </Hint>
   <svg width={W} height={H} viewBox="0 0 {W} {H}" class="block overflow-visible" role="img"
        aria-label="Fan curves and duct curves, pressure in pascal against flow in litres per minute">
     <g class="fill-muted-foreground text-[10px] tabular-nums">

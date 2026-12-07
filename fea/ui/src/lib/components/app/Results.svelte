@@ -9,6 +9,10 @@
   import { Switch } from '$lib/components/ui/switch';
   import { Label } from '$lib/components/ui/label';
   import { Button } from '$lib/components/ui/button';
+  import * as Table from '$lib/components/ui/table';
+  import DataTable from './parts/DataTable.svelte';
+  import Hint from './parts/Hint.svelte';
+  import SectionHeading from './parts/SectionHeading.svelte';
 
   type Axis = 'x' | 'y';
   const res = $derived(app.results);
@@ -57,9 +61,9 @@
 {#if res}
   <section class="flex flex-col gap-3" data-testid="results">
     <div class="flex items-center gap-2">
-      <h2 class="text-muted-foreground flex-1 text-xs font-semibold tracking-wide uppercase">Response</h2>
+      <SectionHeading class="flex-1">Response</SectionHeading>
       <Switch id="log-scale" size="sm" bind:checked={app.logScale} />
-      <Label for="log-scale" class="text-muted-foreground text-xs font-normal">Log scale</Label>
+      <Label for="log-scale">Log scale</Label>
     </div>
 
     {#each charts as c (c.key)}
@@ -75,27 +79,27 @@
             onValueChange={(v) => { if (v) app.where[c.key] = v as Where; }}
             aria-label="Where the response is taken"
           >
-            <ToggleGroup.Item value="nozzle" class="text-muted-foreground data-[state=on]:bg-foreground/10 data-[state=on]:text-foreground h-7 px-2.5 text-xs">At the nozzle</ToggleGroup.Item>
-            <ToggleGroup.Item value="sensor" class="text-muted-foreground data-[state=on]:bg-foreground/10 data-[state=on]:text-foreground h-7 px-2.5 text-xs">At the accelerometer</ToggleGroup.Item>
+            <ToggleGroup.Item value="nozzle">At the nozzle</ToggleGroup.Item>
+            <ToggleGroup.Item value="sensor">At the accelerometer</ToggleGroup.Item>
           </ToggleGroup.Root>
         {/if}
         {/snippet}
         <ResponseChart title={c.title} freq={res.frf.freq_hz} series={c.series} log={app.logScale} {controls} />
-        {#if c.missing}<p class="text-muted-foreground text-xs">{c.missing}</p>{/if}
-        <div class="text-xs">
-          <table class="w-full border-collapse">
-            <caption class="text-muted-foreground pb-0.5 text-left">Suggested input shaper (Klipper's method)</caption>
-            <tbody>
+        {#if c.missing}<Hint>{c.missing}</Hint>{/if}
+        <div>
+          <DataTable>
+            <Table.Caption class="mt-0 mb-1 caption-top text-left">Suggested input shaper (Klipper's method)</Table.Caption>
+            <Table.Body>
               {#each c.rows as [n, rec] (n)}
                 {@const sh = best(rec)}
-                <tr>
-                  <th class="text-muted-foreground max-w-[130px] truncate pr-2 text-left font-normal" title={n}>{n}</th>
-                  <td>{shaperName(sh.name)} at {fmt(sh.freq, 1)} Hz</td>
-                  <td class="text-right tabular-nums">up to {Math.round(sh.max_accel).toLocaleString()} mm/s²</td>
-                </tr>
+                <Table.Row>
+                  <Table.Head class="max-w-[130px] truncate" title={n}>{n}</Table.Head>
+                  <Table.Cell>{shaperName(sh.name)} at {fmt(sh.freq, 1)} Hz</Table.Cell>
+                  <Table.Cell data-num>up to {Math.round(sh.max_accel).toLocaleString()} mm/s²</Table.Cell>
+                </Table.Row>
               {/each}
-            </tbody>
-          </table>
+            </Table.Body>
+          </DataTable>
           <div class="mt-1.5">
             {#if c.meas}
               <Button variant="outline" size="xs" onclick={() => app.setMeasured(c.key, null)}>Remove measured data</Button>
@@ -121,7 +125,7 @@
 
     {#if res.measured?.x || res.measured?.y || app.fit}<FitBox />{/if}
 
-    <h2 class="text-muted-foreground mt-1 text-xs font-semibold tracking-wide uppercase">Modes</h2>
+    <SectionHeading class="mt-1">Modes</SectionHeading>
     <ModesTable />
   </section>
 {/if}

@@ -1,10 +1,13 @@
 <script lang="ts">
   import { app } from '$lib/state.svelte';
   import { axisName, fmt, point } from '$lib/format';
-  import * as Collapsible from '$lib/components/ui/collapsible';
   import * as Tooltip from '$lib/components/ui/tooltip';
   import { Button } from '$lib/components/ui/button';
-  import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
+  import Def from './parts/Def.svelte';
+  import DefList from './parts/DefList.svelte';
+  import Disclosure from './parts/Disclosure.svelte';
+  import Hint from './parts/Hint.svelte';
+  import SectionHeading from './parts/SectionHeading.svelte';
 
   const s = $derived(app.summary);
   const mass = $derived(s ? s.parts.filter((p) => p.role !== 'ground' && p.role !== 'ignore').reduce((a, p) => a + p.mass_g, 0) : 0);
@@ -36,73 +39,63 @@
 
 {#if s}
   <section>
-    <h2 class="text-muted-foreground mb-1.5 text-xs font-semibold tracking-wide uppercase">Detected</h2>
-    <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
-      <dt class="text-muted-foreground">Moving mass</dt><dd class="tabular-nums">{fmt(mass, 0)} g</dd>
+    <SectionHeading class="mb-1.5">Detected</SectionHeading>
+    <DefList class="gap-y-0.5">
+      <Def name="Moving mass">{fmt(mass, 0)} g</Def>
       {#if s.com_offset}
-        <dt class="text-muted-foreground">
-          <Tooltip.Root>
-            <Tooltip.Trigger class="cursor-help underline decoration-dotted underline-offset-2">Centre of mass</Tooltip.Trigger>
-            <Tooltip.Content class="max-w-64">Where the moving mass is centred, measured from the middle of the rail block. The further out, the harder the toolhead levers on the rail.</Tooltip.Content>
-          </Tooltip.Root>
-        </dt>
-        <dd class="tabular-nums">{fmt(s.com_offset.distance, 0)} mm from the rail block ({fmt(s.com_offset.out, 0)} out, {fmt(Math.abs(s.com_offset.up), 0)} {s.com_offset.up < 0 ? 'below' : 'above'})</dd>
+        <Def>
+          {#snippet label()}
+            <Tooltip.Root>
+              <Tooltip.Trigger class="cursor-help underline decoration-dotted underline-offset-2">Centre of mass</Tooltip.Trigger>
+              <Tooltip.Content class="max-w-64">Where the moving mass is centred, measured from the middle of the rail block. The further out, the harder the toolhead levers on the rail.</Tooltip.Content>
+            </Tooltip.Root>
+          {/snippet}
+          {fmt(s.com_offset.distance, 0)} mm from the rail block ({fmt(s.com_offset.out, 0)} out, {fmt(Math.abs(s.com_offset.up), 0)} {s.com_offset.up < 0 ? 'below' : 'above'})
+        </Def>
       {/if}
-      <dt class="text-muted-foreground">Structural parts</dt><dd class="tabular-nums">{s.parts.filter((p) => p.role === 'mesh').length}</dd>
-      <dt class="text-muted-foreground">Screws</dt><dd class="tabular-nums">{s.fasteners.length}</dd>
-      <dt class="text-muted-foreground">Rail</dt><dd>{s.frame ? `travels along ${axisName(s.frame.axis)}, block ${fmt(s.frame.block_length, 0)} mm long` : 'not found'}</dd>
-      <dt class="text-muted-foreground">Nozzle</dt><dd class="tabular-nums">{point(s.nozzle)} mm</dd>
+      <Def name="Structural parts">{s.parts.filter((p) => p.role === 'mesh').length}</Def>
+      <Def name="Screws">{s.fasteners.length}</Def>
+      <Def name="Rail">{s.frame ? `travels along ${axisName(s.frame.axis)}, block ${fmt(s.frame.block_length, 0)} mm long` : 'not found'}</Def>
+      <Def name="Nozzle">{point(s.nozzle)} mm</Def>
       {#if sensor || s.sensor === null}
-        <dt class="text-muted-foreground">Accelerometer</dt>
-        <dd>
+        <Def name="Accelerometer">
           {#if sensor}
-            <span class="tabular-nums">{point(sensor.point)} mm</span>
-            <div class="text-muted-foreground text-xs">{sensor.source}</div>
+            {point(sensor.point)} mm
+            <Hint as="div">{sensor.source}</Hint>
           {:else}
             not found
           {/if}
-        </dd>
+        </Def>
       {/if}
       {#if app.results?.gantry}
-        <dt class="text-muted-foreground">X beam</dt>
-        <dd>{app.results.gantry.source}; {fmt(app.results.gantry.span, 0)} mm span, {fmt(app.results.gantry.mass, 0)} g moving in Y</dd>
+        <Def name="X beam">{app.results.gantry.source}; {fmt(app.results.gantry.span, 0)} mm span, {fmt(app.results.gantry.mass, 0)} g moving in Y</Def>
       {/if}
-    </dl>
+    </DefList>
 
     {#if variants.length}
-      <Collapsible.Root bind:open={altsOpen} class="mt-2.5">
-        <Collapsible.Trigger class="group flex items-center gap-1 font-semibold">
-          <ChevronRightIcon class="text-muted-foreground size-3.5 transition-transform group-data-[state=open]:rotate-90" />
-          {variants.length} alternate{variants.length > 1 ? 's' : ''} in this file
-        </Collapsible.Trigger>
-        <Collapsible.Content>
-          <ul class="mt-1 grid gap-1">
-            {#each variants as v, i (i)}
-              <li class="flex items-center gap-1.5">
-                <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">Using <b>{v.kept}</b>, not <b>{v.dropped}</b></span>
-                {#if canSwap}
-                  <Button variant="outline" size="xs" title="Analyse {v.dropped} instead" disabled={app.running} onclick={() => variant(i, 'swap')}>Swap</Button>
-                  <Button variant="outline" size="xs" title="These are not alternates: analyse both" disabled={app.running} onclick={() => variant(i, 'both')}>Keep both</Button>
-                {/if}
-              </li>
-            {/each}
-          </ul>
-        </Collapsible.Content>
-      </Collapsible.Root>
+      <Disclosure bind:open={altsOpen} class="mt-2.5">
+        {#snippet title()}{variants.length} alternate{variants.length > 1 ? 's' : ''} in this file{/snippet}
+        <ul class="mt-1 grid gap-1">
+          {#each variants as v, i (i)}
+            <li class="flex items-center gap-1.5">
+              <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">Using <b>{v.kept}</b>, not <b>{v.dropped}</b></span>
+              {#if canSwap}
+                <Button variant="outline" size="xs" title="Analyse {v.dropped} instead" disabled={app.running} onclick={() => variant(i, 'swap')}>Swap</Button>
+                <Button variant="outline" size="xs" title="These are not alternates: analyse both" disabled={app.running} onclick={() => variant(i, 'both')}>Keep both</Button>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      </Disclosure>
     {/if}
 
     {#if warn.length}
-      <Collapsible.Root class="mt-2">
-        <Collapsible.Trigger class="group text-warn flex items-center gap-1 font-semibold">
-          <ChevronRightIcon class="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
-          {warn.length} note{warn.length > 1 ? 's' : ''} about this model
-        </Collapsible.Trigger>
-        <Collapsible.Content>
-          <ul class="mt-1">
-            {#each warn as w, i (i)}<li class="text-muted-foreground py-0.5 pl-4">{w}</li>{/each}
-          </ul>
-        </Collapsible.Content>
-      </Collapsible.Root>
+      <Disclosure tone="warn" class="mt-2">
+        {#snippet title()}{warn.length} note{warn.length > 1 ? 's' : ''} about this model{/snippet}
+        <ul class="mt-1">
+          {#each warn as w, i (i)}<Hint as="li" class="py-0.5 pl-4">{w}</Hint>{/each}
+        </ul>
+      </Disclosure>
     {/if}
   </section>
 {/if}

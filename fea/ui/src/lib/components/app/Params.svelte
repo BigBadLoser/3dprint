@@ -1,11 +1,12 @@
 <script lang="ts">
   import { toast } from 'svelte-sonner';
   import { app } from '$lib/state.svelte';
-  import * as Collapsible from '$lib/components/ui/collapsible';
   import * as Select from '$lib/components/ui/select';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
-  import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
+  import { Label } from '$lib/components/ui/label';
+  import Disclosure from './parts/Disclosure.svelte';
+  import Hint from './parts/Hint.svelte';
 
   const PARAMS: [string, string][] = [
     ['printed_fill', 'How solid the prints are (0.8 = 4 walls, 40 % infill)'],
@@ -86,58 +87,53 @@
   }
 </script>
 
-<Collapsible.Root bind:open>
-  <Collapsible.Trigger class="group flex items-center gap-1 font-semibold">
-    <ChevronRightIcon class="text-muted-foreground size-3.5 transition-transform group-data-[state=open]:rotate-90" />
-    Model assumptions
-  </Collapsible.Trigger>
-  <Collapsible.Content>
-    <div class="my-2 grid grid-cols-[1fr_110px] items-center gap-x-2 gap-y-1.5">
-      <label class="text-muted-foreground" for="p-printed_material">Printed material</label>
-      <Select.Root type="single" bind:value={material}>
-        <Select.Trigger id="p-printed_material" size="sm" class="w-[110px] justify-self-end">{material}</Select.Trigger>
-        <Select.Content>
-          {#each FILAMENTS as m (m)}<Select.Item value={m} label={m} />{/each}
-        </Select.Content>
-      </Select.Root>
-      <div class="col-span-2 flex items-center gap-2">
-      <label class="text-muted-foreground flex-none" for="p-gantry">X beam</label>
+<Disclosure bind:open>
+  {#snippet title()}Model assumptions{/snippet}
+  <div class="my-2 grid grid-cols-[1fr_110px] items-center gap-x-2 gap-y-1.5">
+    <Label for="p-printed_material" class="leading-snug">Printed material</Label>
+    <Select.Root type="single" bind:value={material}>
+      <Select.Trigger id="p-printed_material" class="w-[110px] justify-self-end">{material}</Select.Trigger>
+      <Select.Content>
+        {#each FILAMENTS as m (m)}<Select.Item value={m} label={m} />{/each}
+      </Select.Content>
+    </Select.Root>
+    <div class="col-span-2 flex items-center gap-2">
+      <Label for="p-gantry" class="flex-none">X beam</Label>
       <Select.Root type="single" bind:value={gantry}>
-        <Select.Trigger id="p-gantry" size="sm" class="ml-auto min-w-0 max-w-[260px]"><span class="truncate">{GANTRY[gantry]}</span></Select.Trigger>
+        <Select.Trigger id="p-gantry" class="ml-auto max-w-[260px] min-w-0"><span class="truncate">{GANTRY[gantry]}</span></Select.Trigger>
         <Select.Content>
           {#each Object.entries(GANTRY) as [k, label] (k)}<Select.Item value={k} {label} />{/each}
         </Select.Content>
       </Select.Root>
-      </div>
-      <div class="col-span-2 flex items-center gap-2">
-      <label class="text-muted-foreground flex-none" for="p-joints">Screw joints</label>
+    </div>
+    <div class="col-span-2 flex items-center gap-2">
+      <Label for="p-joints" class="flex-none">Screw joints</Label>
       <Select.Root type="single" bind:value={joints}>
-        <Select.Trigger id="p-joints" size="sm" class="ml-auto min-w-0 max-w-[260px]"><span class="truncate">{JOINTS[joints]}</span></Select.Trigger>
+        <Select.Trigger id="p-joints" class="ml-auto max-w-[260px] min-w-0"><span class="truncate">{JOINTS[joints]}</span></Select.Trigger>
         <Select.Content>
           {#each Object.entries(JOINTS) as [k, label] (k)}<Select.Item value={k} {label} />{/each}
         </Select.Content>
       </Select.Root>
-      </div>
-      {#each PARAMS as [k, label] (k)}
-        <label class="text-muted-foreground" for="p-{k}">{label}</label>
-        <Input id="p-{k}" type="number" step="any" class="h-8 w-[110px] justify-self-end text-right" bind:value={values[k]} placeholder={num(auto[k])} />
-      {/each}
-      {#each AXES as a, i (a)}
-        <label class="text-muted-foreground" for="p-sensor-{a}">Accelerometer {a} (mm)</label>
-        <Input id="p-sensor-{a}" type="number" step="any" class="h-8 w-[110px] justify-self-end text-right" bind:value={sensor[i]} placeholder={sensorAuto ? num(sensorAuto[i]) : ''} />
-      {/each}
-      <p class="text-muted-foreground col-span-2 text-xs">
-        Empty fields use the value shown in grey: from the filament data sheet, the rail maker's catalogue, the belt maker's data or the CAD.
-        Type a number to override, clear it to go back. The accelerometer position is used only when all three are filled.
-        Use the same values for every design you compare. Changes to belts, rail, gantry, damping, modulus, screw joint stiffness and accelerometer show in the results within seconds; the rest need a new analysis.
-      </p>
     </div>
-    {#if fromProfile.length}
-      <p class="text-muted-foreground mb-2 flex items-center gap-2 text-xs" data-testid="profile-note">
-        <span class="flex-1">{fromProfile.length} of the grey values were fitted to a measurement{app.profile.source ? ` on ${app.profile.source}` : ''} and saved as the printer profile.</span>
-        <Button variant="outline" size="xs" onclick={() => app.forgetProfile()} disabled={app.running}>Forget profile</Button>
-      </p>
-    {/if}
-    <Button variant="outline" onclick={apply} disabled={app.running}>Apply</Button>
-  </Collapsible.Content>
-</Collapsible.Root>
+    {#each PARAMS as [k, label] (k)}
+      <Label for="p-{k}" class="leading-snug">{label}</Label>
+      <Input id="p-{k}" type="number" step="any" class="w-[110px] justify-self-end text-right" bind:value={values[k]} placeholder={num(auto[k])} />
+    {/each}
+    {#each AXES as a, i (a)}
+      <Label for="p-sensor-{a}" class="leading-snug">Accelerometer {a} (mm)</Label>
+      <Input id="p-sensor-{a}" type="number" step="any" class="w-[110px] justify-self-end text-right" bind:value={sensor[i]} placeholder={sensorAuto ? num(sensorAuto[i]) : ''} />
+    {/each}
+    <Hint class="col-span-2">
+      Empty fields use the value shown in grey: from the filament data sheet, the rail maker's catalogue, the belt maker's data or the CAD.
+      Type a number to override, clear it to go back. The accelerometer position is used only when all three are filled.
+      Use the same values for every design you compare. Changes to belts, rail, gantry, damping, modulus, screw joint stiffness and accelerometer show in the results within seconds; the rest need a new analysis.
+    </Hint>
+  </div>
+  {#if fromProfile.length}
+    <Hint class="mb-2 flex items-center gap-2" data-testid="profile-note">
+      <span class="flex-1">{fromProfile.length} of the grey values were fitted to a measurement{app.profile.source ? ` on ${app.profile.source}` : ''} and saved as the printer profile.</span>
+      <Button variant="outline" size="xs" onclick={() => app.forgetProfile()} disabled={app.running}>Forget profile</Button>
+    </Hint>
+  {/if}
+  <Button variant="outline" onclick={apply} disabled={app.running}>Apply</Button>
+</Disclosure>

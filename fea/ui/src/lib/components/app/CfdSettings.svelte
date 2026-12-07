@@ -1,12 +1,14 @@
 <script lang="ts">
   import { toast } from 'svelte-sonner';
   import { app } from '$lib/state.svelte';
-  import * as Collapsible from '$lib/components/ui/collapsible';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import { Switch } from '$lib/components/ui/switch';
+  import { Label } from '$lib/components/ui/label';
+  import { Textarea } from '$lib/components/ui/textarea';
   import * as NativeSelect from '$lib/components/ui/native-select';
-  import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
+  import Disclosure from './parts/Disclosure.svelte';
+  import Hint from './parts/Hint.svelte';
 
   // the defaults of tfea/params.py; an empty field means the default
   const FIELDS: [string, string, number][] = [
@@ -63,42 +65,36 @@
   }
 </script>
 
-<Collapsible.Root bind:open>
-  <Collapsible.Trigger class="group flex items-center gap-1 font-semibold">
-    <ChevronRightIcon class="text-muted-foreground size-3.5 transition-transform group-data-[state=open]:rotate-90" />
-    Airflow settings
-  </Collapsible.Trigger>
-  <Collapsible.Content>
-    <div class="my-2 grid grid-cols-[1fr_110px] items-center gap-x-2 gap-y-1.5">
-      {#each FIELDS as [k, label, dflt] (k)}
-        <label class="text-muted-foreground" for="c-{k}">{label}</label>
-        <Input id="c-{k}" type="number" step="any" class="h-8 w-[110px] justify-self-end text-right" bind:value={values[k]} placeholder={String(dflt)} />
-      {/each}
-      <label class="text-muted-foreground" for="c-turb">Turbulence model (off: laminar)</label>
-      <Switch id="c-turb" class="justify-self-end" bind:checked={turbulent} />
-      <label class="text-muted-foreground" for="c-mesh">Mesh for the solve</label>
-      <NativeSelect.Root id="c-mesh" size="sm" class="w-[110px] justify-self-end" bind:value={mesh}>
-        <NativeSelect.Option value="fitted">Fitted</NativeSelect.Option>
-        <NativeSelect.Option value="blocks">Blocks</NativeSelect.Option>
-      </NativeSelect.Root>
-    </div>
-    <p class="text-muted-foreground mb-2 text-xs">Fitted: cells follow the duct's surfaces, accurate (the default). Blocks: plain cubes, a rough preview only, and the pressure is overestimated.</p>
-    <p class="text-muted-foreground mb-1 text-xs">Box of air to solve, two opposite corners in CAD mm (empty: around the duct and the nozzle, down to the bed).</p>
-    <div class="mb-2 grid grid-cols-3 gap-1">
-      {#each box as _, i (i)}
-        <Input type="number" step="any" class="h-8 text-right" aria-label="Box corner {i < 3 ? 1 : 2} {BOX[i % 3]}" placeholder="{BOX[i % 3]}{i < 3 ? '₁' : '₂'}" bind:value={box[i]} />
-      {/each}
-    </div>
-    <label class="text-muted-foreground mb-1 block text-xs" for="c-seals">
-      Seals: boxes counted as solid while the duct is looked for, one per line as x₁ y₁ z₁ x₂ y₂ z₂ (CAD mm).
-      Use one where the duct is joined to a cavity it should not be (a heatsink pocket, for example).
-    </label>
-    <textarea id="c-seals" rows="3" bind:value={seals} placeholder="-10 -5 20 10 5 24"
-              class="border-input bg-background mb-2 w-full rounded-md border px-2 py-1 font-mono text-xs"></textarea>
-    <p class="text-muted-foreground mb-2 text-xs">
-      Fan type and speed take effect at once on solved results. Cell size, box, seals and gaps need the setup checked again and a new solve;
-      iterations and the turbulence model, a new solve. Use the same settings for designs you compare.
-    </p>
-    <Button variant="outline" onclick={apply} disabled={app.running}>Apply</Button>
-  </Collapsible.Content>
-</Collapsible.Root>
+<Disclosure bind:open>
+  {#snippet title()}Airflow settings{/snippet}
+  <div class="my-2 grid grid-cols-[1fr_110px] items-center gap-x-2 gap-y-1.5">
+    {#each FIELDS as [k, label, dflt] (k)}
+      <Label for="c-{k}" class="leading-snug">{label}</Label>
+      <Input id="c-{k}" type="number" step="any" class="w-[110px] justify-self-end text-right" bind:value={values[k]} placeholder={String(dflt)} />
+    {/each}
+    <Label for="c-turb" class="leading-snug">Turbulence model (off: laminar)</Label>
+    <Switch id="c-turb" class="justify-self-end" bind:checked={turbulent} />
+    <Label for="c-mesh" class="leading-snug">Mesh for the solve</Label>
+    <NativeSelect.Root id="c-mesh" class="w-[110px] justify-self-end" bind:value={mesh}>
+      <NativeSelect.Option value="fitted">Fitted</NativeSelect.Option>
+      <NativeSelect.Option value="blocks">Blocks</NativeSelect.Option>
+    </NativeSelect.Root>
+  </div>
+  <Hint class="mb-2">Fitted: cells follow the duct's surfaces, accurate (the default). Blocks: plain cubes, a rough preview only, and the pressure is overestimated.</Hint>
+  <Hint class="mb-1">Box of air to solve, two opposite corners in CAD mm (empty: around the duct and the nozzle, down to the bed).</Hint>
+  <div class="mb-2 grid grid-cols-3 gap-1">
+    {#each box as _, i (i)}
+      <Input type="number" step="any" class="text-right" aria-label="Box corner {i < 3 ? 1 : 2} {BOX[i % 3]}" placeholder="{BOX[i % 3]}{i < 3 ? '₁' : '₂'}" bind:value={box[i]} />
+    {/each}
+  </div>
+  <Hint for="c-seals" class="mb-1">
+    Seals: boxes counted as solid while the duct is looked for, one per line as x₁ y₁ z₁ x₂ y₂ z₂ (CAD mm).
+    Use one where the duct is joined to a cavity it should not be (a heatsink pocket, for example).
+  </Hint>
+  <Textarea id="c-seals" rows={3} bind:value={seals} placeholder="-10 -5 20 10 5 24" class="mb-2 font-mono text-xs" />
+  <Hint class="mb-2">
+    Fan type and speed take effect at once on solved results. Cell size, box, seals and gaps need the setup checked again and a new solve;
+    iterations and the turbulence model, a new solve. Use the same settings for designs you compare.
+  </Hint>
+  <Button variant="outline" onclick={apply} disabled={app.running}>Apply</Button>
+</Disclosure>
