@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { api, apiBuffer } from './api';
-import { b64 } from './format';
-import type { CfdReport, Geometry, MeshPayload, Part, Results, Summary, Vec3 } from './types';
+import { b64, turbo } from './format';
+import type { CfdReport, CfdStreams, Geometry, MeshPayload, Part, Results, Summary, Vec3 } from './types';
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const color = (name: string, fallback = '#888') => new THREE.Color(css(name) || fallback);
@@ -31,6 +31,10 @@ export class Viewer {
   overlay = new THREE.Group();
   /** airflow tab: fan outlets, duct outlets with where they aim, the solved box */
   cfdGroup = new THREE.Group();
+  /** airflow tab: the air's paths, coloured by speed (one merged line geometry) */
+  streamGroup = new THREE.Group();
+  /** whether the paths are drawn: the parts are then fainter, so the paths inside the duct show */
+  streamsShown = false;
   partMeshes = new Map<number, THREE.Mesh>();
   geometryFor: string | null = null;
   partGeom = new Map<number, { v: Float32Array; t: Uint32Array }>();
@@ -64,7 +68,7 @@ export class Viewer {
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x555560, 2.2));
     const sun = new THREE.DirectionalLight(0xffffff, 1.6);
     this.camera.add(sun); sun.position.set(0.4, 0.6, 1);
-    this.scene.add(this.camera, this.setupGroup, this.resultGroup, this.overlay, this.cfdGroup);
+    this.scene.add(this.camera, this.setupGroup, this.resultGroup, this.overlay, this.cfdGroup, this.streamGroup);
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(el);
     this.renderer.domElement.addEventListener('click', this.pick);
@@ -77,7 +81,7 @@ export class Viewer {
     this.repaintObserver.disconnect();
     this.mq.removeEventListener('change', this.paint);
     this.renderer.domElement.removeEventListener('click', this.pick);
-    clearGroup(this.setupGroup); clearGroup(this.resultGroup); clearGroup(this.overlay); clearGroup(this.cfdGroup);
+    clearGroup(this.setupGroup); clearGroup(this.resultGroup); clearGroup(this.overlay); clearGroup(this.cfdGroup); clearGroup(this.streamGroup);
     this.controls.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
@@ -103,6 +107,7 @@ export class Viewer {
     this.setupGroup.visible = tab !== 'results';
     this.overlay.visible = tab === 'setup';
     this.cfdGroup.visible = tab === 'cfd';
+    this.streamGroup.visible = tab === 'cfd';
     this.resultGroup.visible = tab === 'results';
     this.seeThrough(tab === 'cfd');
   }
@@ -112,10 +117,38 @@ export class Viewer {
     for (const m of this.partMeshes.values()) {
       const mat = m.material as THREE.MeshStandardMaterial, ghost = m.userData.part.role === 'ignore';
       mat.transparent = on || ghost;
-      mat.opacity = ghost ? 0.12 : on ? 0.28 : 1;
+      mat.opacity = ghost ? 0.12 : on ? (this.streamsShown ? 0.07 : 0.28) : 1;
       mat.depthWrite = !(on || ghost);
       mat.needsUpdate = true;
     }
+  }
+
+  /** The air's paths as one set of line segments with a colour per vertex (speed on the turbo scale, 0 to max_speed); null or hidden clears them. */
+  buildStreams(st: CfdStreams | null, show: boolean) {
+    clearGroup(this.streamGroup);
+    this.streamsShown = !!st && show;
+    this.seeThrough(this.tab === 'cfd');
+    if (!st || !show) return;
+    let n = 0;
+    for (const l of st.lines) n += Math.max(0, l.points.length - 1);
+    const pos = new Float32Array(n * 6), col = new Float32Array(n * 6), top = st.max_speed || 1;
+    let k = 0;
+    for (const l of st.lines) {
+      for (let i = 0; i + 1 < l.points.length; i++) {
+        for (const j of [i, i + 1]) {
+          const p = l.points[j], [r, g, b] = turbo((l.speed[j] ?? 0) / top);
+          pos.set(p, 3 * k); col[3 * k] = r; col[3 * k + 1] = g; col[3 * k + 2] = b;
+          k++;
+        }
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    const lines = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true, depthTest: false, transparent: true }));
+    lines.renderOrder = 11;
+    lines.frustumCulled = false;
+    this.streamGroup.add(lines);
   }
 
   /** Fan outlets (arrows into the duct), duct outlets (arrows out, a line to where they meet the bed), the solved box and seals. */

@@ -59,6 +59,9 @@
   const ROWS: Row[] = [
     ['Air delivered', 'all fans together, at the operating point', (r) => r.total_flow_lpm, (v) => `${fmt(v, 1)} L/min`, true],
     ['Fan pressure', 'what the duct makes each fan push against', (r) => Math.max(...r.fans.map((f) => f.pressure_pa)), (v) => `${fmt(v, 0)} Pa`, null],
+    ['Fan air to the print', 'share of the fans\' air that enters the print zone (within 10 mm of the nozzle axis, up to 4 mm over the bed)', (r) => r.metrics.fan_air?.to_print ?? null, (v) => pct(v), true],
+    ['Fan air in the print zone', 'share of the air in that zone that comes from the fans (the rest is room air)', (r) => r.metrics.fan_air?.strength ?? null, (v) => pct(v), true],
+    ['Fan air on the heater', 'share of the air around the heater block that comes from the fans', (r) => r.metrics.fan_air?.to_heater ?? null, (v) => pct(v), false],
     ['Left / right', 'share left minus share right; 0 is even', (r) => r.metrics.outlets.left_right_balance, (v) => `${v > 0 ? '+' : ''}${fmt(100 * v, 0)} %`, false],
     ['Speed at 1 mm', 'mean air speed 2–10 mm from the nozzle, 1 mm above the bed', (r) => r.metrics.nozzle[0]?.mean_speed ?? null, (v) => `${fmt(v, 2)} m/s`, true],
     ['Speed at 3 mm', 'the same, 3 mm above the bed', (r) => r.metrics.nozzle[1]?.mean_speed ?? null, (v) => `${fmt(v, 2)} m/s`, true],
@@ -77,8 +80,36 @@
     if (Math.abs(rel) < 0.005) return 'same';
     return `${rel > 0 ? '+' : ''}${fmt(100 * rel, 0)} %${better == null ? '' : (rel > 0) === better ? ' better' : ' worse'}`;
   };
+  const fa = $derived(res?.metrics.fan_air ?? null);
   const vertical = (v: number) => (Math.abs(v) < 0.05 ? 'hardly any of it vertical' : `${fmt(Math.abs(v), 2)} m/s of it ${v > 0 ? 'downwards' : 'upwards'}`);
 </script>
+
+{#snippet outletTable(r: CfdResults)}
+  <Table.Root class="text-[13px]">
+    <Table.Header>
+      <Table.Row>
+        <Table.Head class="h-7 px-1 text-right">Outlet</Table.Head>
+        <Table.Head class="h-7 px-1">Side</Table.Head>
+        <Table.Head class="h-7 px-1 text-right">Flow</Table.Head>
+        <Table.Head class="h-7 px-1 text-right">Share</Table.Head>
+        <Table.Head class="h-7 px-1 text-right" title="flow ÷ outlet area">Speed</Table.Head>
+      </Table.Row>
+    </Table.Header>
+    <Table.Body>
+      {#each r.metrics.outlets.outlets as o (o.outlet)}
+        <Table.Row>
+          <Table.Cell class="px-1 py-1 text-right tabular-nums">{Math.round(o.outlet) + 1}</Table.Cell>
+          <Table.Cell class="px-1 py-1">{o.side}</Table.Cell>
+          <Table.Cell class="px-1 py-1 text-right tabular-nums">{fmt(o.flow_lpm, 2)} L/min</Table.Cell>
+          <Table.Cell class="px-1 py-1 text-right tabular-nums">{pct(o.share)}</Table.Cell>
+          <Table.Cell class="px-1 py-1 text-right tabular-nums">{fmt(o.mean_speed, 1)} m/s</Table.Cell>
+        </Table.Row>
+      {/each}
+    </Table.Body>
+  </Table.Root>
+  <p class="text-xs"><span class="text-muted-foreground">Left / right balance:</span> {balance(r.metrics.outlets.left_right_balance)}
+    <span class="text-muted-foreground">(left {pct(r.metrics.outlets.by_side.left)}, right {pct(r.metrics.outlets.by_side.right)}{r.metrics.outlets.by_side.centre ? `, centre ${pct(r.metrics.outlets.by_side.centre)}` : ''})</span></p>
+{/snippet}
 
 <section class="flex flex-col gap-2" aria-live="polite" data-testid="cfd-panel">
   <h2 class="text-muted-foreground text-xs font-semibold tracking-wide uppercase">Part-cooling airflow</h2>
@@ -196,30 +227,35 @@
       <ul class="text-xs text-amber-700 dark:text-amber-400">{#each res.notes as n, i (i)}<li>{n}</li>{/each}</ul>
     {/if}
 
-    <Table.Root class="text-[13px]">
-      <Table.Header>
-        <Table.Row>
-          <Table.Head class="h-7 px-1 text-right">Outlet</Table.Head>
-          <Table.Head class="h-7 px-1">Side</Table.Head>
-          <Table.Head class="h-7 px-1 text-right">Flow</Table.Head>
-          <Table.Head class="h-7 px-1 text-right">Share</Table.Head>
-          <Table.Head class="h-7 px-1 text-right" title="flow ÷ outlet area">Speed</Table.Head>
-        </Table.Row>
-      </Table.Header>
-      <Table.Body>
-        {#each res.metrics.outlets.outlets as o (o.outlet)}
-          <Table.Row>
-            <Table.Cell class="px-1 py-1 text-right tabular-nums">{Math.round(o.outlet) + 1}</Table.Cell>
-            <Table.Cell class="px-1 py-1">{o.side}</Table.Cell>
-            <Table.Cell class="px-1 py-1 text-right tabular-nums">{fmt(o.flow_lpm, 2)} L/min</Table.Cell>
-            <Table.Cell class="px-1 py-1 text-right tabular-nums">{pct(o.share)}</Table.Cell>
-            <Table.Cell class="px-1 py-1 text-right tabular-nums">{fmt(o.mean_speed, 1)} m/s</Table.Cell>
-          </Table.Row>
-        {/each}
-      </Table.Body>
-    </Table.Root>
-    <p class="text-xs"><span class="text-muted-foreground">Left / right balance:</span> {balance(res.metrics.outlets.left_right_balance)}
-      <span class="text-muted-foreground">(left {pct(res.metrics.outlets.by_side.left)}, right {pct(res.metrics.outlets.by_side.right)}{res.metrics.outlets.by_side.centre ? `, centre ${pct(res.metrics.outlets.by_side.centre)}` : ''})</span></p>
+    {#if fa}
+      <Collapsible.Root>
+        <Collapsible.Trigger class="group text-muted-foreground flex items-center gap-1">
+          <ChevronRightIcon class="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
+          Outlets found by shape (rough)
+        </Collapsible.Trigger>
+        <Collapsible.Content class="flex flex-col gap-2 pt-1" data-testid="cfd-outlets">
+          <p class="text-muted-foreground text-xs">Flow through the openings the setup recognised by their shape. A duct with open chutes has no clear outlets, so treat these as a hint; the air numbers above do not depend on them.</p>
+          {@render outletTable(res)}
+        </Collapsible.Content>
+      </Collapsible.Root>
+    {:else}
+      {@render outletTable(res)}
+    {/if}
+
+    {#if fa}
+      <h3 class="mt-1 font-semibold">Where the fans' air goes</h3>
+      <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1" data-testid="cfd-fan-air">
+        <dt class="text-muted-foreground">To the print</dt>
+        <dd class="tabular-nums">{pct(fa.to_print)} of the fans' air, {fmt(fa.to_print_lpm, 1)} L/min
+          <div class="text-muted-foreground text-xs">The print zone is the air within {fmt(fa.radius_mm, 0)} mm of the nozzle axis, from the bed up to {fmt(fa.height_mm, 0)} mm. Higher is better. Traced from the air itself, so it does not depend on recognising outlets.</div></dd>
+        <dt class="text-muted-foreground">In the print zone</dt>
+        <dd class="tabular-nums">{pct(fa.strength)} of the air there is fan air; {fmt(fa.entering_lpm, 1)} L/min enters it in all
+          <div class="text-muted-foreground text-xs">The rest is room air the jets drag along. Higher means the cooling is more the fans' own and less sensitive to the room.</div></dd>
+        <dt class="text-muted-foreground">Around the heater</dt>
+        <dd class="tabular-nums">{fa.to_heater == null ? 'no hotend marked' : `${pct(fa.to_heater)} of the air there is fan air`}
+          <div class="text-muted-foreground text-xs">Fan air reaching the heater block cools it instead of the print: lower is better.</div></dd>
+      </dl>
+    {/if}
 
     <FanChart sets={[{ name: app.name(app.id) || 'this design', color: 'var(--series-1)', fans: res.fans },
                      ...(cmp ? [{ name: app.name(app.compareId), color: 'var(--series-2)', fans: cmp.fans }] : [])]} />
@@ -279,7 +315,7 @@
           </Table.Row>
         </Table.Header>
         <Table.Body>
-          {#each ROWS as row (row[0])}
+          {#each ROWS.filter((r) => !(r[0] === 'Left / right' && (res.metrics.fan_air || cmp.metrics.fan_air))) as row (row[0])}
             {@const a = row[2](res)}
             {@const b = row[2](cmp)}
             <Table.Row title={row[1]}>

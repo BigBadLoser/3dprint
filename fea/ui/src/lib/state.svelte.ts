@@ -1,6 +1,6 @@
 import { toast } from 'svelte-sonner';
 import { api } from './api';
-import type { CfdReport, CfdResults, Fit, Profile, Project, Results, Setup, Status, Summary, Role } from './types';
+import type { CfdReport, CfdResults, CfdStreams, Fit, Profile, Project, Results, Setup, Status, Summary, Role } from './types';
 
 export type Tab = 'setup' | 'results' | 'cfd';
 export type Where = 'nozzle' | 'sensor';
@@ -16,6 +16,8 @@ class AppState {
   compare = $state.raw<Results | null>(null);
   cfdReport = $state.raw<CfdReport | null>(null);
   cfdResults = $state.raw<CfdResults | null>(null);
+  cfdStreams = $state.raw<CfdStreams | null>(null);
+  showStreams = $state(true);   // draw the air paths in the 3D view
   compareCfd = $state.raw<CfdResults | null>(null);
   /** which of the two nozzle planes the airflow maps show */
   plane = $state(0);
@@ -56,7 +58,7 @@ class AppState {
     this.id = id;
     const keepTab = this.tab === 'cfd';
     this.summary = null; this.setup = null; this.results = null; this.fit = null;
-    this.cfdReport = null; this.cfdResults = null;
+    this.cfdReport = null; this.cfdResults = null; this.cfdStreams = null;
     this.selected = null; this.mode = 0; this.lastState = null; this.tab = keepTab ? 'cfd' : 'setup';
     this.status = this.project?.status ?? null;
     this.where = { x: null, y: null };
@@ -86,12 +88,13 @@ class AppState {
     const id = this.id;
     if (!id) return;
     const c = this.projects.find((p) => p.id === id)?.cfd;
-    const [rep, res] = await Promise.all([
+    const [rep, res, streams] = await Promise.all([
       c?.report === false ? null : api<CfdReport>(`projects/${id}/cfd/report`).catch(() => null),
       c?.results === false ? null : api<CfdResults>(`projects/${id}/cfd/results`).catch(() => null),
+      c?.results === false ? null : api<CfdStreams>(`projects/${id}/cfd/streams`).catch(() => null),
     ]);
     if (id !== this.id) return;
-    this.cfdReport = rep; this.cfdResults = res;
+    this.cfdReport = rep; this.cfdResults = res; this.cfdStreams = res ? streams : null;
   }
 
   async setCompare(id: string | null) {

@@ -171,12 +171,21 @@ export interface CfdMetrics {
   nozzle: CfdNozzle[];
   heater: { mean_speed: number | null; p95_speed: number | null; cells: number };
   duct: { dead_fraction: number | null; u_ref?: number; dead_centre?: Vec3 | null };
+  fan_air?: CfdFanAir | null;
 }
 export interface CfdPlane { x0: number; y0: number; step: number; nx: number; ny: number; speed: (number | null)[][] }
 export interface CfdFanResult {
   inlet: string; name: string; type: string; speed: number;
   fan_curve: [number, number][]; duct_curve: [number, number][]; solved: [number, number][];
   flow_lpm: number; pressure_pa: number; free_lpm: number; fit_error: number;
+}
+export interface CfdFanAir {
+  to_print: number; to_print_lpm: number; entering_lpm: number; strength: number; to_heater: number | null;
+  radius_mm: number; height_mm: number;
+}
+export interface CfdStreams {
+  fraction: number; flow_lpm: number; max_speed: number;
+  lines: { fan: number; points: Vec3[]; speed: number[] }[];
 }
 export interface CfdResults {
   fans: CfdFanResult[];

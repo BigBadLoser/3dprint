@@ -5,11 +5,12 @@
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import { Switch } from '$lib/components/ui/switch';
+  import * as NativeSelect from '$lib/components/ui/native-select';
   import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
 
   // the defaults of tfea/params.py; an empty field means the default
   const FIELDS: [string, string, number][] = [
-    ['cfd_cell_mm', 'Cell size (mm): smaller resolves narrow outlets, costs time', 0.5],
+    ['cfd_cell_mm', 'Cell size (mm): finds the duct and narrow outlets; with Blocks it is also the solve mesh', 0.5],
     ['cfd_bed_gap', 'Nozzle tip to bed (mm)', 0.2],
     ['cfd_fan_speed', 'Fan speed (fraction of full, 0.6 = 60 %)', 1.0],
     ['cfd_iterations', 'Solver iterations per flow', 500],
@@ -22,6 +23,7 @@
   let open = $state(false);
   let values = $state<Record<string, string | number | null>>({});
   let turbulent = $state(true);
+  let mesh = $state('fitted');
   let box = $state<(string | number | null)[]>(['', '', '', '', '', '']);
   let seals = $state('');
   const str = (v: unknown) => (v == null ? '' : String(v)).trim();
@@ -32,6 +34,7 @@
     if (!p) return;
     values = Object.fromEntries(FIELDS.map(([k]) => [k, typeof p[k] === 'number' ? String(p[k]) : '']));
     turbulent = p.cfd_turbulent !== false;
+    mesh = p.cfd_mesh === 'blocks' ? 'blocks' : 'fitted';
     box = (six(p.cfd_box) ?? ['', '', '', '', '', '']).map(String);
     seals = ((p.cfd_seals as number[][][] | undefined) || []).map((s) => six(s)!.join(' ')).join('\n');
   });
@@ -46,6 +49,7 @@
       out[k] = raw === '' ? null : Number.isFinite(v) && v > 0 ? (k === 'cfd_iterations' || k === 'cfd_max_cells' ? Math.round(v) : v) : app.setup?.params[k] ?? null;
     }
     out.cfd_turbulent = turbulent;
+    out.cfd_mesh = mesh;
     const b = box.map((x) => parseFloat(str(x)));
     out.cfd_box = b.every(Number.isFinite) ? pair(b) : null;
     const lines = seals.split('\n').map((l) => l.trim()).filter(Boolean);
@@ -72,7 +76,13 @@
       {/each}
       <label class="text-muted-foreground" for="c-turb">Turbulence model (off: laminar)</label>
       <Switch id="c-turb" class="justify-self-end" bind:checked={turbulent} />
+      <label class="text-muted-foreground" for="c-mesh">Mesh for the solve</label>
+      <NativeSelect.Root id="c-mesh" size="sm" class="w-[110px] justify-self-end" bind:value={mesh}>
+        <NativeSelect.Option value="fitted">Fitted</NativeSelect.Option>
+        <NativeSelect.Option value="blocks">Blocks</NativeSelect.Option>
+      </NativeSelect.Root>
     </div>
+    <p class="text-muted-foreground mb-2 text-xs">Fitted: cells follow the duct's surfaces, accurate (the default). Blocks: plain cubes, a rough preview only, and the pressure is overestimated.</p>
     <p class="text-muted-foreground mb-1 text-xs">Box of air to solve, two opposite corners in CAD mm (empty: around the duct and the nozzle, down to the bed).</p>
     <div class="mb-2 grid grid-cols-3 gap-1">
       {#each box as _, i (i)}

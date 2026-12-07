@@ -37,3 +37,18 @@ export function onGrid(x: number[], y: number[], xs: number[]): number[] {
   if (x.length === xs.length && x.every((v, i) => v === xs[i])) return y;
   return resample(x, y, xs);
 }
+
+/** Turbo colour map (a perceptual rainbow), t in 0..1 to [r, g, b] in 0..1: the polynomial fit by its authors. */
+export function turbo(t: number): [number, number, number] {
+  const x = Math.min(1, Math.max(0, t)), c = (a: number[]) => Math.min(1, Math.max(0,
+    a[0] + x * (a[1] + x * (a[2] + x * (a[3] + x * (a[4] + x * a[5]))))));
+  return [
+    c([0.13572138, 4.6153926, -42.66032258, 132.13108234, -152.94239396, 59.28637943]),
+    c([0.09140261, 2.19418839, 4.84296658, -14.18503333, 4.27729857, 2.82956604]),
+    c([0.1066733, 12.64194608, -60.58204836, 110.36276771, -89.90310912, 27.34824973]),
+  ];
+}
+export const TURBO_CSS = `linear-gradient(to right, ${Array.from({ length: 11 }, (_, i) => {
+  const [r, g, b] = turbo(i / 10);
+  return `rgb(${Math.round(255 * r)} ${Math.round(255 * g)} ${Math.round(255 * b)})`;
+}).join(', ')})`;

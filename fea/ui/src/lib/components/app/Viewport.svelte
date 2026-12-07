@@ -3,11 +3,12 @@
   import { toast } from 'svelte-sonner';
   import { app } from '$lib/state.svelte';
   import { Viewer } from '$lib/viewer';
-  import { fmt, ROLES, ROLE_LABEL } from '$lib/format';
+  import { fmt, ROLES, ROLE_LABEL, TURBO_CSS } from '$lib/format';
   import type { Results } from '$lib/types';
   import * as Tabs from '$lib/components/ui/tabs';
   import { Slider } from '$lib/components/ui/slider';
   import { Button } from '$lib/components/ui/button';
+  import { Switch } from '$lib/components/ui/switch';
   import PauseIcon from '@lucide/svelte/icons/pause';
   import PlayIcon from '@lucide/svelte/icons/play';
 
@@ -69,6 +70,7 @@
   });
 
   $effect(() => { viewer?.buildCfd(app.cfdReport); theme; });
+  $effect(() => { viewer?.buildStreams(app.cfdResults ? app.cfdStreams : null, app.showStreams); });
   $effect(() => { viewer?.select(app.selected); });
   $effect(() => { viewer?.setTab(app.tab); });
   $effect(() => { if (viewer) { viewer.playing = app.playing; viewer.amp = app.amp; } });
@@ -87,7 +89,7 @@
     if (app.tab === 'cfd') {
       const r = app.cfdReport;
       if (!r) return 'Check the airflow setup to see the fans and duct outlets that were found.';
-      return `${r.fans.length} fan${r.fans.length === 1 ? '' : 's'} blowing in, ${r.outlets.length} duct outlet${r.outlets.length === 1 ? '' : 's'}; dashed lines run to where each outlet points at the bed`;
+      return `${r.fans.length} fan${r.fans.length === 1 ? '' : 's'} blowing in, ${r.outlets.length} duct outlet${r.outlets.length === 1 ? '' : 's'}; dashed lines run to where each outlet points at the bed${app.cfdResults && app.cfdStreams && app.showStreams ? '; coloured lines are the air\'s paths from the fans' : ''}`;
     }
     const res = app.results;
     if (!res) return 'No results yet. Run the analysis first.';
@@ -106,6 +108,12 @@
       </Tabs.List>
     </Tabs.Root>
     <span class="flex-1"></span>
+    {#if app.tab === 'cfd' && app.cfdStreams && app.cfdResults}
+      <label class="text-muted-foreground flex items-center gap-2" for="show-streams">
+        Air paths
+        <Switch id="show-streams" bind:checked={app.showStreams} />
+      </label>
+    {/if}
     {#if app.tab === 'results'}
       <label class="text-muted-foreground flex items-center gap-2" for="exaggeration">
         Exaggeration
@@ -126,6 +134,14 @@
         <div class="flex items-center gap-1.5"><i class="inline-block h-0 w-3.5 border-t-2" style="border-color: var(--series-2)"></i>Duct outlet, and where it aims on the bed</div>
         <div class="flex items-center gap-1.5"><i class="inline-block h-0 w-3.5 border-t-2" style="border-color: var(--muted-foreground)"></i>Air solved for</div>
         {#if app.cfdReport.seals?.length}<div class="flex items-center gap-1.5"><i class="inline-block h-0 w-3.5 border-t-2" style="border-color: var(--role-fastener)"></i>Seal (closed by hand)</div>{/if}
+      </div>
+    {/if}
+    {#if app.tab === 'cfd' && app.cfdResults && app.cfdStreams && app.showStreams}
+      {@const top = app.cfdStreams.max_speed}
+      <div class="bg-card/85 pointer-events-none absolute right-2.5 bottom-2.5 w-44 rounded-md px-2.5 py-2 text-xs backdrop-blur-sm" data-testid="stream-legend">
+        <div class="mb-1">Air speed along each path</div>
+        <div class="h-2.5 rounded-sm" style="background: {TURBO_CSS}"></div>
+        <div class="mt-0.5 flex justify-between tabular-nums"><span>0</span><span>{fmt(top / 2, 1)}</span><span>{fmt(top, 1)} m/s</span></div>
       </div>
     {/if}
     {#if app.tab === 'setup' && legend.length}
