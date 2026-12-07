@@ -19,7 +19,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["tfea"]
+packages = ["tfea", "tfea.cfd"]
 
 [tool.setuptools.package-data]
-tfea = ["web/*", "web/vendor/*"]
+tfea = ["web/*", "web/assets/*", "web/vendor/*"]
