@@ -159,7 +159,9 @@ def prepare(parts, roles, setup: dict, nozzle_cad, progress=lambda m: None):
              "flows_fraction": list(FRACTIONS), "openfoam": rc is not None, "refused": refused,
              "found": {"duct_cm3": found.report()["duct_cm3"], "outlets": len(found.outlets)},
              "fan_types": {k: v["source"] for k, v in FANS.items()},
-             "seals": p["cfd_seals"] or [], "notes": dom.notes + notes, "created": time.time()}
+             "seals": p["cfd_seals"] or [],
+             # the fitted mesh takes the whole blower outlet as inlet, whatever the duct found by shape covers
+             "notes": [x for x in dom.notes if not (fitted and "not used as inlet" in x)] + notes, "created": time.time()}
     return dom, extra, types
 
 
