@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { api, apiBuffer } from './api';
 import { b64, turbo } from './format';
-import type { CfdReport, CfdStreams, Geometry, MeshPayload, Part, Results, Summary, Vec3 } from './types';
+import type { Axis, CfdReport, CfdStreams, Geometry, MeshPayload, Part, Results, Summary, Vec3 } from './types';
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const color = (name: string, fallback = '#888') => new THREE.Color(css(name) || fallback);
@@ -18,6 +18,16 @@ function clearGroup(g: THREE.Group) {
   }
 }
 
+export type ViewName = 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
+/** where the camera sits for each standard view (CAD coordinates: Z up, the front looks along +Y); top and bottom lean a hair so the up direction stays defined */
+export const VIEW_DIR: Record<ViewName, Vec3> = {
+  front: [0, -1, 0], back: [0, 1, 0], left: [-1, 0, 0], right: [1, 0, 0], top: [0, -1e-3, 1], bottom: [0, -1e-3, -1],
+};
+const ISO = new THREE.Vector3(-1.2, -1.6, 0.9).normalize();
+const AXIS_INDEX: Record<Axis, number> = { x: 0, y: 1, z: 2 };
+/** a section plane: cut across `axis` at `offset` mm from the nozzle, keeping the side the arrow points to (or the other, flipped) */
+export interface Clip { axis: Axis; offset: number; flip: boolean }
+
 type RigidMesh = THREE.Mesh & { userData: { rigid: Results['rigid'][number]; base: Float32Array } };
 
 /** The 3D view: CAD parts by role in the setup tab, the animated mode shape in the results tab. */
@@ -32,6 +42,16 @@ export class Viewer {
   /** airflow tab: fan outlets, duct outlets with where they aim, the solved box */
   cfdGroup = new THREE.Group();
   private streamBox: THREE.Box3 | null = null;
+  /** the solved air box, from the airflow setup report */
+  private airBox: THREE.Box3 | null = null;
+  /** the airflow view has not been framed on its content yet (it was built before the paths arrived) */
+  private pendingFit = false;
+  /** the point the section plane is measured from: the nozzle of what is shown */
+  origin = new THREE.Vector3();
+  private clip: Clip | null = null;
+  private clipPlane = new THREE.Plane();
+  /** parts the user has hidden (view only) */
+  private hidden: ReadonlySet<number> = new Set();
   private selected: number | null = null;
   private selGroup = new THREE.Group();
   /** airflow tab: the air's paths, coloured by speed (one merged line geometry) */
@@ -49,6 +69,8 @@ export class Viewer {
   anim: { mesh: THREE.Mesh | null; base: Float32Array | null; shape: Float32Array | null; rigid: RigidMesh[]; t0: number; max: number; mode: number } =
     { mesh: null, base: null, shape: null, rigid: [], t0: performance.now(), max: 1, mode: 0 };
   onPick: (p: Part | null) => void = () => {};
+  /** the part under the pointer (or null) with the pointer's place in the view; not called while dragging */
+  onHover: (p: Part | null, x: number, y: number) => void = () => {};
   private raf = 0;
   private ro: ResizeObserver;
   private mq = matchMedia('(prefers-color-scheme: dark)');
@@ -60,6 +82,7 @@ export class Viewer {
 
   constructor(private el: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    this.renderer.localClippingEnabled = true;
     this.renderer.setPixelRatio(window.devicePixelRatio);
     el.prepend(this.renderer.domElement);
     this.renderer.domElement.style.display = 'block';
@@ -77,6 +100,9 @@ export class Viewer {
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(el);
     this.renderer.domElement.addEventListener('click', this.pick);
+    this.renderer.domElement.addEventListener('pointermove', this.hoverMove);
+    this.renderer.domElement.addEventListener('pointerleave', this.hoverEnd);
+    this.renderer.domElement.addEventListener('pointerdown', this.hoverEnd);
     this.raf = requestAnimationFrame(this.animate);
   }
 
@@ -86,6 +112,10 @@ export class Viewer {
     this.repaintObserver.disconnect();
     this.mq.removeEventListener('change', this.paint);
     this.renderer.domElement.removeEventListener('click', this.pick);
+    this.renderer.domElement.removeEventListener('pointermove', this.hoverMove);
+    this.renderer.domElement.removeEventListener('pointerleave', this.hoverEnd);
+    this.renderer.domElement.removeEventListener('pointerdown', this.hoverEnd);
+    cancelAnimationFrame(this.hoverRaf);
     clearGroup(this.setupGroup); clearGroup(this.resultGroup); clearGroup(this.overlay); clearGroup(this.cfdGroup); clearGroup(this.streamGroup);
     this.controls.dispose();
     this.renderer.dispose();
@@ -99,12 +129,59 @@ export class Viewer {
     this.camera.updateProjectionMatrix();
   }
 
-  frame(box: THREE.Box3) {
-    const c = box.getCenter(new THREE.Vector3()), r = box.getSize(new THREE.Vector3()).length() / 2 || 50;
-    this.controls.target.copy(c);
-    this.camera.position.copy(c).add(new THREE.Vector3(-1.2, -1.6, 0.9).normalize().multiplyScalar(r * 3.2));
-    this.camera.near = r / 50; this.camera.far = r * 40;
+  /** How far from its centre a camera looking along `dir` (from the target towards the camera) must sit for `box` to fill the view. */
+  fitDistance(box: THREE.Box3, dir: THREE.Vector3) {
+    const d = dir.clone().normalize(), c = box.getCenter(new THREE.Vector3());
+    const right = new THREE.Vector3().crossVectors(this.camera.up, d);
+    if (right.lengthSq() < 1e-8) right.set(1, 0, 0);
+    right.normalize();
+    const up = new THREE.Vector3().crossVectors(d, right);
+    let w = 0, h = 0, z = 0;
+    for (let i = 0; i < 8; i++) {
+      const p = new THREE.Vector3(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).sub(c);
+      w = Math.max(w, Math.abs(p.dot(right))); h = Math.max(h, Math.abs(p.dot(up))); z = Math.max(z, p.dot(d));
+    }
+    const tv = Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2), aspect = this.el.clientWidth / Math.max(this.el.clientHeight, 1) || 1;
+    return Math.max(h / tv, w / (tv * aspect)) * 1.08 + z;
+  }
+
+  /** put the camera `dist` away from `target` along `dir`, with clip planes to suit the size */
+  private place(target: THREE.Vector3, dir: THREE.Vector3, dist: number, r: number) {
+    this.controls.target.copy(target);
+    this.camera.position.copy(target).addScaledVector(dir.clone().normalize(), dist);
+    this.camera.near = Math.max(r / 50, 0.05); this.camera.far = (dist + r) * 10;
     this.camera.updateProjectionMatrix();
+    this.controls.update();
+  }
+
+  /** frame `box` from `dir` (default: the usual three-quarter view) */
+  frame(box: THREE.Box3, dir: THREE.Vector3 = ISO) {
+    const r = box.getSize(new THREE.Vector3()).length() / 2 || 50;
+    this.place(box.getCenter(new THREE.Vector3()), dir, this.fitDistance(box, dir), r);
+  }
+
+  /** what the current tab is about: the air paths (else the solved box) in the airflow tab, the toolhead elsewhere */
+  fitBox(): THREE.Box3 {
+    if (this.tab === 'cfd') {
+      const b = this.streamBox ?? this.airBox;
+      if (b && !b.isEmpty()) return b;
+    }
+    return this.bounds;
+  }
+
+  /** frame what the tab is about, keeping the viewing direction */
+  fit(dir?: THREE.Vector3) {
+    const box = this.fitBox();
+    if (box.isEmpty()) return;
+    if (this.tab === 'cfd' && (this.streamBox || this.airBox)) this.pendingFit = false;
+    this.frame(box, dir ?? this.camera.position.clone().sub(this.controls.target));
+  }
+
+  /** a standard view: same target and distance, new direction */
+  view(name: ViewName) {
+    const t = this.controls.target, dist = this.camera.position.distanceTo(t);
+    this.camera.position.copy(t).addScaledVector(new THREE.Vector3(...VIEW_DIR[name]).normalize(), dist);
+    this.controls.update();
   }
 
   /** look at `target` from `offset` away (used to line two views up) */
@@ -117,6 +194,7 @@ export class Viewer {
   }
 
   setTab(tab: 'setup' | 'results' | 'cfd') {
+    const was = this.tab;
     this.tab = tab;
     this.setupGroup.visible = tab !== 'results';
     this.overlay.visible = tab === 'setup';
@@ -125,6 +203,42 @@ export class Viewer {
     this.resultGroup.visible = tab === 'results';
     this.selGroup.visible = tab !== 'results';
     this.seeThrough(tab === 'cfd');
+    // the airflow view is about the ducts, the others about the toolhead
+    if (was !== tab && (tab === 'cfd' || was === 'cfd')) this.fit();
+  }
+
+  /** Cut the parts by a plane (null: no cut). Cut faces stay open, so the parts are drawn double-sided to show the inside walls; the air paths and markers are not cut. */
+  setClip(c: Clip | null) {
+    this.clip = c;
+    this.updateClipPlane();
+    this.applyClip();
+  }
+
+  private updateClipPlane() {
+    const c = this.clip;
+    if (!c) return;
+    const i = AXIS_INDEX[c.axis], at = this.origin.getComponent(i) + c.offset, n = new THREE.Vector3();
+    n.setComponent(i, c.flip ? -1 : 1);
+    this.clipPlane.set(n, c.flip ? at : -at);
+  }
+
+  private applyClip() {
+    const on = !!this.clip;
+    for (const g of [this.setupGroup, this.resultGroup]) {
+      g.traverse((o) => {
+        const m = (o as THREE.Mesh).material as THREE.Material | undefined;
+        if (!m || !(o as THREE.Mesh).isMesh) return;
+        m.clippingPlanes = on ? [this.clipPlane] : null;
+        m.side = on ? THREE.DoubleSide : THREE.FrontSide;
+        m.needsUpdate = true;
+      });
+    }
+  }
+
+  /** hide these parts (view only) */
+  setHidden(ids: ReadonlySet<number>) {
+    this.hidden = ids;
+    this.select(this.selected);
   }
 
   /** parts faded in the airflow tab, so the fans, outlets and arrows inside show */
@@ -139,14 +253,14 @@ export class Viewer {
         if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
         far = !this.streamBox.intersectsBox(m.geometry.boundingBox!.clone().applyMatrix4(m.matrixWorld));
       }
-      m.visible = !(on && (ghost || far || m.userData.part.role === 'ground'));
+      m.visible = !(on && (ghost || far || m.userData.part.role === 'ground')) && !this.hidden.has(m.userData.part.id);
       mat.transparent = on || ghost;
       mat.opacity = ghost ? 0.12 : on ? (this.streamsShown ? 0.22 : 0.28) : 1;
       mat.depthWrite = !(on || ghost);
       // a selected part stands out: solid and bright, with everything else faded so it shows through them
       const sel = this.selected != null && m.userData.part.id === this.selected;
       if (sel) {
-        m.visible = true; mat.transparent = false; mat.opacity = 1; mat.depthWrite = true;
+        m.visible = !this.hidden.has(m.userData.part.id); mat.transparent = false; mat.opacity = 1; mat.depthWrite = true;
       } else if (this.selected != null && !on) {
         mat.transparent = true; mat.opacity = ghost ? 0.05 : 0.22; mat.depthWrite = false;
       }
@@ -155,6 +269,7 @@ export class Viewer {
       m.renderOrder = sel ? 5 : 0;
       mat.needsUpdate = true;
     }
+    this.applyClip();
   }
 
   /** The air's paths as one set of line segments with a colour per vertex (speed on the turbo scale, 0 to `scale`, by default the paths' own max_speed); null or hidden clears them. */
@@ -168,6 +283,7 @@ export class Viewer {
       if (!box.isEmpty()) this.streamBox = box.expandByScalar(2);
     }
     this.seeThrough(this.tab === 'cfd');
+    if (this.pendingFit && this.tab === 'cfd' && this.streamBox) this.fit();
     if (!st || !show) return;
     let n = 0;
     for (const l of st.lines) n += Math.max(0, l.points.length - 1);
@@ -194,7 +310,10 @@ export class Viewer {
   /** Fan outlets (arrows into the duct), duct outlets (arrows out, a line to where they meet the bed), the solved box and seals. */
   buildCfd(rep: CfdReport | null) {
     clearGroup(this.cfdGroup);
+    this.airBox = null;
     if (!rep) return;
+    if (rep.box_corners?.length === 8) this.airBox = new THREE.Box3().setFromPoints(rep.box_corners.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
+    if (this.pendingFit && this.tab === 'cfd' && !this.streamBox) this.fit();
     const V = (p: number[]) => new THREE.Vector3(p[0], p[1], p[2]);
     const onTop = (o: THREE.Object3D) => {
       o.traverse((c) => {
@@ -306,15 +425,20 @@ export class Viewer {
     }
     if (s.sensor?.point) marker(new THREE.BoxGeometry(3.2, 3.2, 3.2), s.sensor.point, color('--marker-sensor', '#a347e0'));
     this.bounds = box;
-    if (reframe && !box.isEmpty()) this.frame(box);
+    this.origin.set(s.nozzle[0], s.nozzle[1], s.nozzle[2]);
+    this.updateClipPlane();
     this.seeThrough(this.tab === 'cfd');
+    if (reframe && !box.isEmpty()) {
+      this.pendingFit = this.tab === 'cfd';
+      this.frame(this.fitBox());
+    }
   }
 
   select(id: number | null) {
     this.selected = id;
     clearGroup(this.selGroup);
     const m = id == null ? undefined : this.partMeshes.get(id);
-    if (m) {
+    if (m && !this.hidden.has(id!)) {
       // its edges drawn over everything, so a part buried inside the toolhead is still found
       const edges = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry, 25),
         new THREE.LineBasicMaterial({ color: 0xff3d00, depthTest: false, transparent: true }));
@@ -324,13 +448,40 @@ export class Viewer {
     this.seeThrough(this.tab === 'cfd');
   }
 
-  private pick = (ev: MouseEvent) => {
-    if (this.tab === 'results') return;
+  /** the part under a screen point: drawn parts only (not hidden, not cut away), nearest first */
+  private partAt(clientX: number, clientY: number): Part | null {
     const r = this.renderer.domElement.getBoundingClientRect();
     const ray = new THREE.Raycaster();
-    ray.setFromCamera(new THREE.Vector2(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1), this.camera);
-    const hit = ray.intersectObjects(this.setupGroup.children.filter((m) => m.userData.part.role !== 'ignore'))[0];
-    this.onPick(hit ? hit.object.userData.part : null);
+    ray.setFromCamera(new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1), this.camera);
+    const drawn = this.setupGroup.children.filter((m) => m.visible && m.userData.part.role !== 'ignore');
+    const cut = this.clip ? this.clipPlane : null;
+    const hit = ray.intersectObjects(drawn).find((h) => !cut || cut.distanceToPoint(h.point) >= 0);
+    return hit ? hit.object.userData.part : null;
+  }
+
+  private pick = (ev: MouseEvent) => {
+    if (this.tab === 'results') return;
+    this.onPick(this.partAt(ev.clientX, ev.clientY));
+  };
+
+  private hoverRaf = 0;
+  private hoverAt: PointerEvent | null = null;
+  private hoverEnd = () => {
+    cancelAnimationFrame(this.hoverRaf); this.hoverRaf = 0; this.hoverAt = null;
+    this.onHover(null, 0, 0);
+  };
+  /** at most one look-up per frame, and none while a button is down (orbiting) */
+  private hoverMove = (ev: PointerEvent) => {
+    if (ev.buttons || this.tab === 'results') { if (this.hoverAt || this.hoverRaf) this.hoverEnd(); return; }
+    this.hoverAt = ev;
+    if (this.hoverRaf) return;
+    this.hoverRaf = requestAnimationFrame(() => {
+      this.hoverRaf = 0;
+      const e = this.hoverAt;
+      if (!e) return;
+      const r = this.renderer.domElement.getBoundingClientRect();
+      this.onHover(this.partAt(e.clientX, e.clientY), e.clientX - r.left, e.clientY - r.top);
+    });
   };
 
   async buildResults(id: string, res: Results | null) {
@@ -347,6 +498,7 @@ export class Viewer {
     this.anim.mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, flatShading: true }));
     this.anim.base = nodes;
     this.resultGroup.add(this.anim.mesh);
+    this.applyClip();
     for (const r of res.rigid) {
       for (const pid of r.part_ids) {
         const g = this.partGeometry(pid);
@@ -357,6 +509,7 @@ export class Viewer {
         this.resultGroup.add(mesh); this.anim.rigid.push(mesh);
       }
     }
+    this.applyClip();
   }
 
   async showMode(id: string, res: Results, k: number) {
@@ -410,14 +563,22 @@ export class Viewer {
 /**
  * Two views of two toolheads that move together: whatever one camera does (orbit, zoom, pan) the other does
  * the same, each measured from its own nozzle, so the nozzles stay at the same place on screen.
- * Both start at the same distance, wide enough for the bigger of the two. Returns the undo.
+ * Both start at the same distance, wide enough for the bigger of the two, and centred on what they show. Returns `frame` (re-centre, keeping or setting the viewing direction) and the undo.
  */
 export function linkViews(a: Viewer, b: Viewer, na: Vec3, nb: Vec3) {
   const A = new THREE.Vector3(...na), B = new THREE.Vector3(...nb);
-  const reach = (v: Viewer, n: THREE.Vector3) => v.bounds.isEmpty() ? 50 : v.bounds.getCenter(new THREE.Vector3()).distanceTo(n) + v.bounds.getSize(new THREE.Vector3()).length() / 2;
-  const r = Math.max(reach(a, A), reach(b, B), 20);
-  const offset = new THREE.Vector3(-1.2, -1.6, 0.9).normalize().multiplyScalar(r * 2.3);
-  a.look(A, offset, r / 50, r * 40); b.look(B, offset, r / 50, r * 40);
+  /** both views look at the same spot measured from their nozzle, at the same distance: the one that centres what both show */
+  const frame = (dir?: THREE.Vector3) => {
+    const ba = a.fitBox(), bb = b.fitBox();
+    if (ba.isEmpty() || bb.isEmpty()) return;
+    const u = ba.clone().translate(A.clone().negate()).union(bb.clone().translate(B.clone().negate()));
+    const d = dir ?? a.camera.position.clone().sub(a.controls.target);
+    const dist = a.fitDistance(u, d), t = u.getCenter(new THREE.Vector3()), r = u.getSize(new THREE.Vector3()).length() / 2 || 20;
+    const offset = d.clone().normalize().multiplyScalar(dist);
+    a.look(A.clone().add(t), offset, Math.max(r / 50, 0.05), (dist + r) * 10);
+    b.look(B.clone().add(t), offset, Math.max(r / 50, 0.05), (dist + r) * 10);
+  };
+  frame(ISO);
   let busy = false;
   const follow = (from: Viewer, to: Viewer, nf: THREE.Vector3, nt: THREE.Vector3) => () => {
     if (busy) return;
@@ -429,5 +590,5 @@ export function linkViews(a: Viewer, b: Viewer, na: Vec3, nb: Vec3) {
   const ab = follow(a, b, A, B), ba = follow(b, a, B, A);
   a.controls.addEventListener('change', ab);
   b.controls.addEventListener('change', ba);
-  return () => { a.controls.removeEventListener('change', ab); b.controls.removeEventListener('change', ba); };
+  return { frame, unlink: () => { a.controls.removeEventListener('change', ab); b.controls.removeEventListener('change', ba); } };
 }

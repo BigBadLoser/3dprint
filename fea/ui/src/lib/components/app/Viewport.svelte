@@ -2,9 +2,9 @@
   import { onMount, untrack } from 'svelte';
   import { toast } from 'svelte-sonner';
   import { app } from '$lib/state.svelte';
-  import { Viewer, linkViews } from '$lib/viewer';
+  import { Viewer, linkViews, VIEW_DIR, type ViewName } from '$lib/viewer';
   import { fmt, ROLES, ROLE_LABEL, TURBO_CSS } from '$lib/format';
-  import type { Results } from '$lib/types';
+  import type { Part, Results } from '$lib/types';
   import * as Tabs from '$lib/components/ui/tabs';
   import { Slider } from '$lib/components/ui/slider';
   import { Button } from '$lib/components/ui/button';
@@ -12,13 +12,18 @@
   import { Label } from '$lib/components/ui/label';
   import Overlay from './parts/Overlay.svelte';
   import Swatch from './parts/Swatch.svelte';
+  import ViewTools from './ViewTools.svelte';
   import PauseIcon from '@lucide/svelte/icons/pause';
   import PlayIcon from '@lucide/svelte/icons/play';
 
   let el: HTMLDivElement;
   let el2 = $state<HTMLDivElement | undefined>();   // the second view, only while comparing air paths
   let viewer = $state<Viewer | null>(null);
+  let viewer2 = $state.raw<Viewer | null>(null);
+  let linked: ReturnType<typeof linkViews> | null = null;   // the two views' shared framing, while comparing
   let theme = $state(0);
+  // the part under the pointer, with where in its view (`other`: the second one)
+  let hover = $state<{ part: Part; x: number; y: number; other: boolean } | null>(null);
   let lastReframe = -1;
   let setupSeq = 0, resultSeq = 0;
   let built = $state.raw<Results | null>(null);   // the results the 3D mesh was built from
@@ -33,6 +38,7 @@
         requestAnimationFrame(() => document.querySelector(`[data-part="${p.id}"]`)?.scrollIntoView({ block: 'nearest' }));
       }
     };
+    v.onHover = (p, x, y) => (hover = p ? { part: p, x, y, other: false } : null);
     viewer = v;
     return () => { v.dispose(); viewer = null; };
   });
@@ -85,17 +91,40 @@
     const top = untrack(() => streamTop);
     const v2 = new Viewer(host);
     let dead = false, unlink = () => {};
+    v2.onHover = (p, x, y) => (hover = p ? { part: p, x, y, other: true } : null);
     v2.setTab('cfd');
+    v2.setClip(untrack(() => clipSpec));
+    viewer2 = v2;
     v2.buildStreams(ost, true, top);
     Promise.all([v.loadGeometry(id), v2.loadGeometry(oid)]).then(() => {
       if (dead) return;
       v2.buildSetup(osum, false);
       v.buildSetup(sum, false);
-      unlink = linkViews(v, v2, sum.nozzle, osum.nozzle);
+      linked = linkViews(v, v2, sum.nozzle, osum.nozzle);
+      unlink = linked.unlink;
     }).catch((e) => toast.error(e.message));
-    return () => { dead = true; unlink(); v2.dispose(); };
+    return () => { dead = true; unlink(); linked = null; viewer2 = null; v2.dispose(); };
   });
   $effect(() => { viewer?.select(app.selected); });
+
+  // section plane (each view measures it from its own nozzle) and hidden parts
+  const clipSpec = $derived(app.clip.on ? { axis: app.clip.axis, offset: app.clip.offset, flip: app.clip.flip } : null);
+  $effect(() => { viewer?.setClip(clipSpec); viewer2?.setClip(clipSpec); });
+  $effect(() => { viewer?.setHidden(app.hidden); });
+
+  function view(name: ViewName) { viewer?.view(name); }
+  function fit() { if (linked) linked.frame(); else viewer?.fit(); }
+
+  function key(e: KeyboardEvent) {
+    const t = e.target as HTMLElement | null;
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || t?.closest('input, textarea, select, [contenteditable], [role="dialog"], [role="slider"]')) return;
+    if (app.tab === 'results') return;
+    const k = e.key.toLowerCase();
+    if (k === 'escape') app.showAll();
+    else if (app.comparing) return;
+    else if (app.selected != null && k === 'h') app.hide(app.selected);
+    else if (app.selected != null && k === 'i') app.isolate(app.selected);
+  }
   $effect(() => {
     viewer?.setTab(app.tab);
     if (viewer && app.comparing) viewer.cfdGroup.visible = false;   // the markers belong to one design only
@@ -131,6 +160,17 @@
     return m ? `Mode ${m.index}: ${fmt(m.freq_hz)} Hz — motion exaggerated` : '';
   });
 </script>
+
+<svelte:window onkeydown={key} />
+
+{#snippet hoverTip(other: boolean)}
+  {#if hover && hover.other === other}
+    <Overlay small class="z-20 max-w-64" style="left: {hover.x + 14}px; top: {hover.y + 16}px" data-testid="hover-readout">
+      <div class="truncate font-medium">{hover.part.name}</div>
+      <div class="text-muted-foreground">{ROLE_LABEL[hover.part.role]} · {fmt(hover.part.mass_g)} g</div>
+    </Overlay>
+  {/if}
+{/snippet}
 
 <section class="flex min-h-0 min-w-0 flex-col">
   <div class="bg-card flex flex-wrap items-center gap-3 border-b px-2.5 py-1.5">
@@ -169,8 +209,9 @@
     {#if app.comparing}
       <Overlay truncate class="top-2.5 left-2.5 max-w-[80%] font-medium" data-testid="compare-label">{app.name(app.id)}</Overlay>
     {:else if hint}
-      <Overlay class="top-2.5 left-2.5 max-w-[70%]">{hint}</Overlay>
+      <Overlay class="top-2.5 left-2.5 max-w-[calc(100%-29rem)]">{hint}</Overlay>
     {/if}
+    {@render hoverTip(false)}
     {#if app.tab === 'cfd' && app.cfdReport && !app.comparing}
       <Overlay small class="bottom-2.5 left-2.5">
         <Swatch kind="line" color="var(--series-1)">Fan outlet: air into the duct</Swatch>
@@ -194,8 +235,10 @@
   {#if app.comparing}
     <div bind:this={el2} class="relative min-h-0 min-w-0 overflow-hidden" style="background: var(--viewport)" data-testid="viewport-other">
       <Overlay truncate class="top-2.5 left-2.5 max-w-[80%] font-medium" data-testid="compare-label-other">{app.name(app.compareId)}</Overlay>
+      {@render hoverTip(true)}
     </div>
   {/if}
+    <ViewTools onView={view} onFit={fit} />
     {#if app.tab === 'cfd' && app.cfdResults && app.cfdStreams && (app.showStreams || app.comparing)}
       {@const top = streamTop}
       <Overlay small class="right-2.5 bottom-2.5 z-10 w-44" data-testid="stream-legend">

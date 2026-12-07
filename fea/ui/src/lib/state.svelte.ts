@@ -1,6 +1,6 @@
 import { toast } from 'svelte-sonner';
 import { api } from './api';
-import type { CfdReport, CfdResults, CfdStreams, Fit, Profile, Project, Results, Setup, Status, Summary, Role } from './types';
+import type { Axis, CfdReport, CfdResults, CfdStreams, Fit, Profile, Project, Results, Setup, Status, Summary, Role } from './types';
 
 export type Tab = 'setup' | 'results' | 'cfd';
 export type Where = 'nozzle' | 'sensor';
@@ -39,11 +39,39 @@ class AppState {
   playing = $state(true);
   amp = $state(1);
   selected = $state<number | null>(null);
+  /** parts hidden in the 3D view (view only: not saved, cleared when another project opens) */
+  hidden = $state.raw<ReadonlySet<number>>(new Set());
+  /** section plane through the 3D view: across `axis` (CAD coordinates), `offset` mm from the nozzle */
+  clip = $state({ on: false, axis: 'x' as Axis, offset: 0, flip: false });
   /** which part groups are open in the parts list */
   openGroups = $state<Partial<Record<Role, boolean>>>({ mesh: true, rigid: true });
   /** per chart: where the response is taken, when the user has chosen */
   where = $state<{ x: Where | null; y: Where | null }>({ x: null, y: null });
   logScale = $state(false);
+  /** how many of the drawn parts are hidden */
+  get hiddenCount() { return this.summary?.parts.filter((p) => p.role !== 'ground' && this.hidden.has(p.id)).length ?? 0; }
+  hide(id: number) {
+    this.hidden = new Set(this.hidden).add(id);
+    if (this.selected === id) this.selected = null;
+  }
+  /** show only this part; again to bring the rest back */
+  isolate(id: number) {
+    const others = (this.summary?.parts ?? []).filter((p) => p.role !== 'ground' && p.id !== id).map((p) => p.id);
+    this.hidden = others.length && others.every((x) => this.hidden.has(x)) && !this.hidden.has(id) ? new Set() : new Set(others);
+  }
+  showAll() { if (this.hidden.size) this.hidden = new Set(); }
+  /** the section plane's reach on its axis, mm from the nozzle: across the parts of what is shown (both designs when comparing) */
+  get clipRange(): [number, number] {
+    const i = { x: 0, y: 1, z: 2 }[this.clip.axis];
+    let lo = Infinity, hi = -Infinity;
+    for (const s of [this.summary, this.comparing ? this.compareSummary : null]) {
+      for (const p of s?.parts ?? []) {
+        if (p.role === 'ground' || p.role === 'ignore') continue;
+        lo = Math.min(lo, p.bbox[0][i] - s!.nozzle[i]); hi = Math.max(hi, p.bbox[1][i] - s!.nozzle[i]);
+      }
+    }
+    return lo < hi ? [Math.floor(lo), Math.ceil(hi)] : [-50, 50];
+  }
   /** bumps when the setup scene should re-frame the camera */
   reframe = $state(0);
   private lastState: string | null = null;
@@ -69,7 +97,7 @@ class AppState {
     const keepTab = this.tab === 'cfd';
     this.summary = null; this.setup = null; this.results = null; this.fit = null;
     this.cfdReport = null; this.cfdResults = null; this.cfdStreams = null;
-    this.selected = null; this.mode = 0; this.lastState = null; this.tab = keepTab ? 'cfd' : 'setup';
+    this.selected = null; this.hidden = new Set(); this.mode = 0; this.lastState = null; this.tab = keepTab ? 'cfd' : 'setup';
     this.status = this.project?.status ?? null;
     this.where = { x: null, y: null };
     if (this.compareId === id) { this.compareId = null; this.compare = null; this.compareCfd = null; this.compareSummary = null; this.compareStreams = null; this.compareView = false; }

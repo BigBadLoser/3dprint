@@ -197,3 +197,6 @@ export interface CfdResults {
   points: { fraction: number; flow_lpm: number; converged: boolean; iterations: number | null; through_outlets: number | null }[];
   method: string; notes: string[]; stale?: boolean;
 }
+
+/** a coordinate axis of the CAD model */
+export type Axis = 'x' | 'y' | 'z';
