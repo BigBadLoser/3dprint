@@ -32,6 +32,8 @@ export class Viewer {
   /** airflow tab: fan outlets, duct outlets with where they aim, the solved box */
   cfdGroup = new THREE.Group();
   private streamBox: THREE.Box3 | null = null;
+  private selected: number | null = null;
+  private selGroup = new THREE.Group();
   /** airflow tab: the air's paths, coloured by speed (one merged line geometry) */
   streamGroup = new THREE.Group();
   /** whether the paths are drawn: the parts are then fainter, so the paths inside the duct show */
@@ -71,7 +73,7 @@ export class Viewer {
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x555560, 2.2));
     const sun = new THREE.DirectionalLight(0xffffff, 1.6);
     this.camera.add(sun); sun.position.set(0.4, 0.6, 1);
-    this.scene.add(this.camera, this.setupGroup, this.resultGroup, this.overlay, this.cfdGroup, this.streamGroup);
+    this.scene.add(this.camera, this.setupGroup, this.resultGroup, this.overlay, this.cfdGroup, this.streamGroup, this.selGroup);
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(el);
     this.renderer.domElement.addEventListener('click', this.pick);
@@ -121,6 +123,7 @@ export class Viewer {
     this.cfdGroup.visible = tab === 'cfd';
     this.streamGroup.visible = tab === 'cfd';
     this.resultGroup.visible = tab === 'results';
+    this.selGroup.visible = tab !== 'results';
     this.seeThrough(tab === 'cfd');
   }
 
@@ -140,6 +143,16 @@ export class Viewer {
       mat.transparent = on || ghost;
       mat.opacity = ghost ? 0.12 : on ? (this.streamsShown ? 0.22 : 0.28) : 1;
       mat.depthWrite = !(on || ghost);
+      // a selected part stands out: solid and bright, with everything else faded so it shows through them
+      const sel = this.selected != null && m.userData.part.id === this.selected;
+      if (sel) {
+        m.visible = true; mat.transparent = false; mat.opacity = 1; mat.depthWrite = true;
+      } else if (this.selected != null && !on) {
+        mat.transparent = true; mat.opacity = ghost ? 0.05 : 0.22; mat.depthWrite = false;
+      }
+      mat.emissive?.set(sel ? 0xff6a00 : 0x000000);
+      mat.emissiveIntensity = sel ? 0.85 : 1;
+      m.renderOrder = sel ? 5 : 0;
       mat.needsUpdate = true;
     }
   }
@@ -298,9 +311,17 @@ export class Viewer {
   }
 
   select(id: number | null) {
-    for (const [pid, m] of this.partMeshes) {
-      (m.material as THREE.MeshStandardMaterial).emissive?.set(pid === id ? 0x444400 : 0x000000);
+    this.selected = id;
+    clearGroup(this.selGroup);
+    const m = id == null ? undefined : this.partMeshes.get(id);
+    if (m) {
+      // its edges drawn over everything, so a part buried inside the toolhead is still found
+      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry, 25),
+        new THREE.LineBasicMaterial({ color: 0xff3d00, depthTest: false, transparent: true }));
+      edges.renderOrder = 20;
+      this.selGroup.add(edges);
     }
+    this.seeThrough(this.tab === 'cfd');
   }
 
   private pick = (ev: MouseEvent) => {
