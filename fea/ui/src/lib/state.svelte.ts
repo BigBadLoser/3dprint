@@ -45,6 +45,12 @@ class AppState {
   clip = $state({ on: false, axis: 'x' as Axis, offset: 0, flip: false });
   /** which part groups are open in the parts list */
   openGroups = $state<Partial<Record<Role, boolean>>>({ mesh: true, rigid: true });
+  /** width of the parts list in px (drag its right edge) */
+  partsWidth = $state(Math.min(640, Math.max(280, Number(localStorage.getItem('tfea-parts-w')) || 360)));
+  setPartsWidth(w: number) {
+    this.partsWidth = Math.round(Math.min(640, Math.max(280, w)));
+    localStorage.setItem('tfea-parts-w', String(this.partsWidth));
+  }
   /** per chart: where the response is taken, when the user has chosen */
   where = $state<{ x: Where | null; y: Where | null }>({ x: null, y: null });
   logScale = $state(false);
