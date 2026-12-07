@@ -88,7 +88,7 @@
         {#if c.missing}<Hint>{c.missing}</Hint>{/if}
         <div>
           <DataTable>
-            <Table.Caption class="mt-0 mb-1 caption-top text-left">Suggested input shaper (Klipper's method)</Table.Caption>
+            <Table.Caption class="mt-0 mb-1 caption-top text-left text-xs">Suggested input shaper (Klipper's method)</Table.Caption>
             <Table.Body>
               {#each c.rows as [n, rec] (n)}
                 {@const sh = best(rec)}

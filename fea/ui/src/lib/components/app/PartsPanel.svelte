@@ -69,7 +69,7 @@
               tabindex="-1"
               aria-selected={app.selected === p.id}
               data-part={p.id}
-              class="hover:bg-muted aria-selected:bg-muted grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1.5 rounded-sm py-0.5 pr-1 pl-6 [&_select]:h-6 [&_select]:py-0 [&_select]:pr-5 [&_select]:pl-1.5 [&_select]:text-xs [&_svg]:right-1 [&_svg]:size-3"
+              class="hover:bg-muted aria-selected:bg-muted grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1.5 rounded-sm py-0.5 pr-1 pl-6 [&_select[data-size]]:h-6 [&_select]:py-0 [&_select]:pr-5 [&_select]:pl-1.5 [&_select]:text-xs [&_svg]:right-1 [&_svg]:size-3"
               title={`${p.path.join(' / ')}\n${p.reason}`}
               onclick={(e) => { if ((e.target as HTMLElement).tagName !== 'SELECT') app.selected = p.id; }}
             >
