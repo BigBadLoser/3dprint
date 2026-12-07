@@ -53,7 +53,7 @@
         </Card.Root>
       </main>
     {:else if app.projects.length}
-      <main class="grid min-h-0 flex-1 grid-cols-[290px_minmax(0,1fr)_400px] max-[1100px]:grid-cols-[240px_minmax(0,1fr)]">
+      <main style="--parts-w: {app.partsWidth}px" class="grid min-h-0 flex-1 grid-cols-[var(--parts-w)_minmax(0,1fr)_400px] max-[1100px]:grid-cols-[240px_minmax(0,1fr)]">
         <PartsPanel />
         <Viewport />
         <aside class="bg-card flex min-h-0 flex-col gap-4 overflow-y-auto border-l p-3 max-[1100px]:col-span-full max-[1100px]:border-t max-[1100px]:border-l-0">
