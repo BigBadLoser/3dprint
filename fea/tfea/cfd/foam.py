@@ -112,7 +112,7 @@ def _control(iterations: int, patches: list[str]) -> str:
         nCorr           1;
         bounded01       true;
         executeControl  timeStep;
-        executeInterval 5;
+        executeInterval 1;
         writeControl    writeTime;
         log             false;
     }
@@ -584,7 +584,10 @@ def read_polymesh(case: str, scale: float = 1e3) -> PolyMesh:
     t, n = body("points")
     pts = np.array(_NUM.findall(t.replace(b"(", b" ").replace(b")", b" ")), dtype=float)[:3 * n].reshape(n, 3)
     t, n = body("faces")
-    faces = [np.array(x.split(), dtype=np.int64) for x in re.findall(rb"\d+\(([\d ]+)\)", t)[:n]]
+    # a face of many corners is written over several lines
+    faces = [np.array(x.split(), dtype=np.int64) for x in re.findall(rb"\d+\s*\(([\d\s]+)\)", t)[:n]]
+    if len(faces) != n:
+        raise RuntimeError(f"the mesh file lists {n} faces but {len(faces)} could be read")
     owner = np.array(_NUM.findall(body("owner")[0]), dtype=np.int64)
     nei = np.array(_NUM.findall(body("neighbour")[0]), dtype=np.int64)
     with open(f"{d}/boundary") as f:
