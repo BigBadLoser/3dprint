@@ -1,4 +1,5 @@
 <script lang="ts">
+  import JobLog from './JobLog.svelte';
   import { app } from '$lib/state.svelte';
   import { fmt } from '$lib/format';
   import type { CfdResults } from '$lib/types';
@@ -31,8 +32,6 @@
     return 'Check the setup first: it finds the fans and the duct\'s outlets in seconds.';
   });
 
-  let log: HTMLPreElement | undefined = $state();
-  $effect(() => { st?.log; if (log) log.scrollTop = 1e6; });
 
   // fan type per blower: empty means "by its size"
   async function setFan(k: number, t: string) {
@@ -131,7 +130,7 @@
     <div class="bg-muted relative h-1 overflow-hidden rounded-full" role="progressbar" aria-label="Working">
       <div class="progress-bar bg-primary absolute inset-y-0 w-1/3 rounded-full"></div>
     </div>
-    {#if st?.log?.length}<pre bind:this={log} class="bg-muted max-h-28 overflow-auto rounded-md p-2 text-[11px] whitespace-pre-wrap">{(st?.log || []).slice(-12).join('\n')}</pre>{/if}
+    <JobLog status={st} />
   {/if}
   {#if rep && !rep.openfoam}
     <p class="text-xs text-amber-700 dark:text-amber-400" data-testid="no-openfoam">OpenFOAM is not installed on this computer, so the setup can be checked but the flow cannot be solved.</p>

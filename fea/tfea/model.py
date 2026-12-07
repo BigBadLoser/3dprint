@@ -228,11 +228,13 @@ def build_model(parts: list[Part], roles: dict[int, Role], fasteners: list[Faste
     bodies: list[Body] = []
     node_chunks, n_total = [], 0
     to_smear: list[int] = []
+    n_mesh, i_mesh = sum(roles[p.id].role == "mesh" for p in parts), 0
     for p in parts:
         r = roles[p.id]
         if r.role != "mesh":
             continue
-        progress(f"meshing {p.name}")
+        i_mesh += 1
+        progress(f"meshing part {i_mesh} of {n_mesh}: {p.name}")
         solids = _solids(p.shape)
         keep = [s for v, s in solids if v >= 0.15 * solids[0][0]]
         meshed_vol = 0.0

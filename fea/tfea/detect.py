@@ -123,11 +123,16 @@ def overlap_fraction(a: Part, b: Part, n: int = 40, seed: int = 0) -> float:
     return frac_in + frac_on if frac_in + frac_on > 0.6 else frac_in
 
 
-def find_overlaps(parts: list[Part], candidates: list[int], threshold: float = 0.2) -> list[tuple[int, int]]:
+def find_overlaps(parts: list[Part], candidates: list[int], threshold: float = 0.2,
+                  progress=lambda m, **k: None) -> list[tuple[int, int]]:
     """Pairs of parts that occupy the same space: alternate versions left in the CAD."""
     pairs = []
     for i, a_id in enumerate(candidates):
         a = parts[a_id]
+        try:
+            progress(f"overlaps: part {i + 1} of {len(candidates)} ({a.name})", tick=True)
+        except TypeError:           # a plain one-argument progress function
+            pass
         for b_id in candidates[i + 1:]:
             b = parts[b_id]
             lo = np.maximum(a.bbox[0], b.bbox[0])

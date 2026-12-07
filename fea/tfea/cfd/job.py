@@ -191,6 +191,9 @@ def _last_iteration(log: str) -> int | None:
     return int(hits[-1]) if hits else None
 
 
+_WATCH = [None]        # the running job's Status.watch, so the UI can show the end of the OpenFOAM log
+
+
 def _foam(case: str, cmd: str, log: str, tick=None) -> None:
     """Run one OpenFOAM command in the case, reporting its iteration now and then."""
     from .foam import find_openfoam
@@ -199,6 +202,8 @@ def _foam(case: str, cmd: str, log: str, tick=None) -> None:
         raise RuntimeError("OpenFOAM is not installed")
     src = f"source {shlex.quote(rc)} >/dev/null 2>&1; " if rc else ""
     path = os.path.join(case, log)
+    if _WATCH[0]:
+        _WATCH[0](path)
     with open(path, "w") as f:
         pr = subprocess.Popen(["bash", "-c", f"{src}cd {shlex.quote(case)} && exec {cmd}"],
                               stdout=f, stderr=subprocess.STDOUT)
@@ -274,8 +279,10 @@ def _fitted_mesh(case: str, dom, parts, roles, progress):
     # the meshers want a controlDict and schemes; any flow will do
     write_case(case, names, {n: {"flow": 0.0} for n in names if n.startswith("inlet")}, iterations=1)
     _foam(case, "blockMesh", "log.blockMesh")
+    progress("meshing: snappyHexMesh refining and snapping (a few minutes; its output is under Console output)")
     _foam(case, "snappyHexMesh -overwrite", "log.snappyHexMesh")
     shutil.rmtree(case + "/0", ignore_errors=True)
+    progress("meshing: reading the mesh back")
     mesh = read_polymesh(case)
     progress(f"meshed {mesh.n_cells:,} cells")
     return mesh
@@ -288,6 +295,7 @@ def solve(d: str, parts, roles, setup: dict, nozzle_cad, progress=lambda m: None
     from .mesh import voxel_polymesh
     t0 = time.time()
     out = os.path.join(d, "cfd")
+    _WATCH[0] = getattr(progress, "watch", None)
     dom, rep = write_setup(d, parts, roles, setup, nozzle_cad, progress)
     if find_openfoam() is None:
         raise RuntimeError("OpenFOAM is not installed, so the flow cannot be solved. The setup report (fans, "

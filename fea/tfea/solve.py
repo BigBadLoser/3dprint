@@ -164,9 +164,12 @@ def run_ccx(workdir: str, job: str = "model", threads: int | None = None, progre
         digest = hashlib.sha1(f.read()).hexdigest()
     if os.path.exists(stamp) and open(stamp).read() == digest and os.path.exists(os.path.join(workdir, job + ".frd")):
         return
-    progress("solving (CalculiX)")
+    watch = getattr(progress, "watch", lambda path: None)
+    watch(os.path.join(workdir, "ccx.log"))
+    progress(f"solving (CalculiX, {n} threads): its output is under Console output")
     with open(os.path.join(workdir, "ccx.log"), "w") as log:
         proc = subprocess.run([exe, "-i", job], cwd=workdir, stdout=log, stderr=subprocess.STDOUT, env=env)
+    watch(None)
     if proc.returncode != 0 or not os.path.exists(os.path.join(workdir, job + ".frd")):
         with open(os.path.join(workdir, "ccx.log")) as log:
             tail = "".join(log.readlines()[-25:])

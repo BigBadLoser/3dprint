@@ -68,9 +68,10 @@ def auto_setup(parts: list[Part], progress=lambda m: None) -> dict:
     """Everything the tool decides on its own. The result is editable JSON."""
     auto = {p.id: classify(p) for p in parts}
     roles = dict(auto)
-    progress("checking for alternate versions of parts")
     meshed = [p.id for p in parts if roles[p.id].role == "mesh"]
-    pairs = find_overlaps(parts, meshed)
+    progress(f"checking {len(meshed)} printed parts for alternate versions left in the file")
+    pairs = find_overlaps(parts, meshed, progress=progress)
+    progress(f"{len(pairs)} overlapping pairs found; choosing which alternates to use")
     # two of the same weight-only thing in one place are alternates too: a second probe
     kinds: dict[str, list[int]] = {}
     for p in parts:

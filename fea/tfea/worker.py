@@ -24,16 +24,37 @@ def _write_json(path: str, obj) -> None:
 
 
 class Status:
+    """Progress of a job, written to status.json. Each log line carries the second it was written at."""
+
     def __init__(self, d: str, job: str):
         self.path = os.path.join(d, "status.json")
         self.job = job
         self.t0 = time.time()
         self.log: list[str] = []
+        self.tool_log: str | None = None
+        self._tick = False          # the last line is a counter that the next count replaces
+        self._last = 0.0
 
-    def __call__(self, message: str, state: str = "running", error: str | None = None):
-        self.log.append(message)
+    def __call__(self, message: str, state: str = "running", error: str | None = None, tick: bool = False):
+        now = time.time()
+        if tick:
+            # counters (part 37 of 800) come fast: one line, rewritten at most four times a second
+            if self._tick and now - self._last < 0.25:
+                return
+            if self._tick and self.log:
+                self.log.pop()
+        self._tick, self._last = tick, now
+        self.log.append(f"{now - self.t0:6.1f} s  {message}")
         _write_json(self.path, {"job": self.job, "state": state, "message": message, "error": error,
-                                "elapsed_s": round(time.time() - self.t0, 1), "log": self.log[-40:]})
+                                "elapsed_s": round(now - self.t0, 1), "started": self.t0, "updated": now,
+                                "log": self.log[-200:], "tool_log": self.tool_log})
+
+    def tick(self, message: str):
+        self(message, tick=True)
+
+    def watch(self, path: str | None):
+        """The file the program now running (mesher, solver) writes its output to: the UI shows its end."""
+        self.tool_log = path
 
 
 def _b64(a: np.ndarray) -> str:
@@ -68,6 +89,7 @@ def _refresh(d: str, parts, status) -> None:
     setup = _read_json(os.path.join(d, "setup.json"))
     status("detecting screws, rail and nozzle")
     feats = detect_features(parts, setup)
+    status("summarising the setup")
     _write_json(os.path.join(d, "summary.json"), summarize_setup(parts, setup, feats, _profile(d)))
     # if only the supports or the damping changed, the results can follow at once
     run = os.path.join(d, "run")
@@ -81,15 +103,19 @@ def main(job: str, d: str) -> None:
     # cancelling sends SIGTERM: unwind, so a running solver is stopped with us
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(143))
     try:
+        status("starting: loading the CAD kernel")
         from .cad import load_parts, load_step, save_parts
         from .pipeline import analyze, auto_setup
         cache = os.path.join(d, "parts")
         if job == "ingest":
-            status("reading STEP file")
-            parts = load_step(os.path.join(d, "source.step"))
+            src = os.path.join(d, "source.step")
+            status(f"reading STEP file ({os.path.getsize(src) / 1e6:.1f} MB)")
+            parts = load_step(src, status)
             if not parts:
                 raise ValueError("the STEP file contains no solid parts")
+            status(f"saving {len(parts)} parts")
             save_parts(parts, cache)
+            status("preparing the 3-D view")
             _write_json(os.path.join(d, "geometry.json"), _geometry(parts))
             status(f"classifying {len(parts)} parts")
             _write_json(os.path.join(d, "setup.json"), auto_setup(parts, status))

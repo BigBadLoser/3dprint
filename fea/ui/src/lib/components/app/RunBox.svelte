@@ -2,6 +2,7 @@
   import { app } from '$lib/state.svelte';
   import { fmt } from '$lib/format';
   import { Button } from '$lib/components/ui/button';
+  import JobLog from './JobLog.svelte';
 
   const LABEL: Record<string, string> = { ingest: 'Reading the assembly', refresh: 'Updating detection', run: 'Analysing', fit: 'Fitting', cfd_setup: 'Checking airflow setup', cfd: 'Solving airflow' };
 
@@ -16,11 +17,6 @@
   });
   const stale = $derived(!running && app.results ? app.project?.stale : false);
 
-  let log: HTMLPreElement | undefined = $state();
-  $effect(() => {
-    st?.log;
-    if (log) log.scrollTop = 1e6;
-  });
 </script>
 
 <section class="flex flex-col gap-2" aria-live="polite">
@@ -40,7 +36,9 @@
     <div class="bg-muted relative h-1 overflow-hidden rounded-full" role="progressbar" aria-label="Working">
       <div class="progress-bar bg-primary absolute inset-y-0 w-1/3 rounded-full"></div>
     </div>
-    {#if st?.log?.length}<pre bind:this={log} class="bg-muted max-h-36 overflow-auto rounded-md p-2 text-[11px] whitespace-pre-wrap">{(st?.log || []).join('\n')}</pre>{/if}
+    <JobLog status={st} />
+  {:else if st?.state === 'error'}
+    <JobLog status={st} />
   {/if}
 </section>
 

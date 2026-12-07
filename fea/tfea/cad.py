@@ -115,14 +115,16 @@ def _make_part(pid: int, name: str, path: list[str], shape: TopoDS_Shape) -> Par
                 np.array([c.X(), c.Y(), c.Z()]), inertia, bbox, verts, tris)
 
 
-def load_step(path: str) -> list[Part]:
+def load_step(path: str, progress=lambda m, **k: None) -> list[Part]:
     """Read a STEP assembly and return its leaf parts in assembly coordinates."""
     doc = TDocStd_Document(TCollection_ExtendedString("tfea"))
     reader = STEPCAFControl_Reader()
     reader.SetNameMode(True)
     if reader.ReadFile(path) != 1:   # IFSelect_RetDone
         raise ValueError(f"could not read STEP file: {path}")
+    progress("file parsed; building the shapes (the longest step for a big assembly, with nothing to count)")
     reader.Transfer(doc)
+    progress("shapes built; measuring and triangulating each part")
     tool = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
     parts: list[Part] = []
 
@@ -148,6 +150,7 @@ def load_step(path: str) -> list[Part]:
             p = _make_part(len(parts), name or f"part{len(parts)}", path, shape)
             if p is not None:
                 parts.append(p)
+                progress(f"part {len(parts)}: {p.name}", tick=True)
 
     roots = TDF_LabelSequence()
     tool.GetFreeShapes(roots)

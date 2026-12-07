@@ -9,7 +9,9 @@ export interface Status {
   message: string;
   error?: string | null;
   elapsed_s?: number;
+  quiet_s?: number;
   log?: string[];
+  console?: string[];
 }
 
 export interface Project {

@@ -51,7 +51,38 @@ def _status(pid: str) -> dict:
     if st.get("state") == "running" and (proc is None or proc.poll() is not None):
         # the worker died without reporting (crash in native code, or server restart)
         st = {**st, "state": "error", "error": "the job stopped unexpectedly", "message": "the job stopped unexpectedly"}
+    if st.get("state") == "running" and st.get("started"):
+        # the clock runs between messages too, and a long silence is shown as such
+        now = time.time()
+        st["elapsed_s"] = round(now - st["started"], 1)
+        st["quiet_s"] = round(now - st.get("updated", st["started"]), 1)
+    st["console"] = _console(d, st.pop("tool_log", None) if st.get("state") == "running" else None)
+    st.pop("tool_log", None)
     return st
+
+
+def _tail(path: str, start: int = 0, most: int = 20000) -> list[str]:
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(min(max(start, size - most), size))
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    return [ln[:300] for ln in text.splitlines() if ln.strip()]
+
+
+def _console(d: str, tool_log: str | None, lines: int = 60) -> list[str]:
+    """The end of what the current (or last) job printed, and of the log of the program it is running now."""
+    out = _tail(os.path.join(d, "worker.log"), LOG_START.get(os.path.basename(d), 0))
+    # only a log inside the project: the path comes from a file in the project folder
+    if tool_log and os.path.realpath(tool_log).startswith(os.path.realpath(d) + os.sep):
+        out += [f"--- {os.path.basename(tool_log)} ---"] + _tail(tool_log)
+    return out[-lines:]
+
+
+LOG_START: dict[str, int] = {}      # project -> where its current job's output starts in worker.log
 
 
 def _start(pid: str, job: str) -> None:
@@ -62,6 +93,7 @@ def _start(pid: str, job: str) -> None:
     with open(os.path.join(d, "status.json"), "w") as f:
         json.dump({"job": job, "state": "running", "message": "starting", "elapsed_s": 0, "log": []}, f)
     log = open(os.path.join(d, "worker.log"), "a")
+    LOG_START[pid] = os.path.getsize(os.path.join(d, "worker.log"))
     # its own process group, so cancelling also stops the solvers it started
     JOBS[pid] = subprocess.Popen([sys.executable, "-m", "tfea.worker", job, d], stdout=log, stderr=log,
                                  cwd=os.path.dirname(os.path.dirname(__file__)), start_new_session=True)
