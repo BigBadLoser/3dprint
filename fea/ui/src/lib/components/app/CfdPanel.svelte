@@ -123,7 +123,7 @@
   </div>
   {#if rep && !running}
     <p class="text-muted-foreground text-xs">
-      A solve is {rep.flows_fraction.length + 1} runs of the flow solver on {rep.solve_cells.toLocaleString()} cells of {fmt(rep.solve_cell_mm, 2)} mm:
+      A solve is {rep.flows_fraction.length + 1} runs of the flow solver on {rep.mesh === 'fitted' ? 'roughly ' : ''}{rep.solve_cells.toLocaleString()} cells{rep.mesh === 'fitted' ? ` fitted to the surfaces (${fmt(rep.solve_cell_mm, 2)} mm where the air runs)` : ` of ${fmt(rep.solve_cell_mm, 2)} mm`}:
       about {minutes(rep.estimate_s)} on {rep.cores} core{rep.cores > 1 ? 's' : ''} free now.
     </p>
   {/if}

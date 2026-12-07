@@ -151,7 +151,7 @@ export interface CfdReport {
   fans: CfdFan[]; inlet_area_mm2: number[]; outlets: CfdOutlet[]; notes: string[];
   frame: number[][];
   key: string; stale?: boolean;
-  solve_cells: number; solve_cell_mm: number; box_corners: Vec3[]; cell_limit: number;
+  solve_cells: number; solve_cell_mm: number; mesh?: string; box_corners: Vec3[]; cell_limit: number;
   cores: number; estimate_s: number; iterations: number; flows_fraction: number[];
   openfoam: boolean; refused: string | null;
   found: { duct_cm3: number; outlets: number };

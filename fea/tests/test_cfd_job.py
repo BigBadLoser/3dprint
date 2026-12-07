@@ -47,7 +47,7 @@ def test_airflow_settings_leave_the_fea_alone():
 
 
 def test_setup_report(tmp_path):
-    parts, roles, setup, noz = project()
+    parts, roles, setup, noz = project(cfd_mesh="blocks")
     dom, rep = job.write_setup(str(tmp_path), parts, roles, setup, noz)
     back = json.load(open(tmp_path / "cfd" / "cfd.json"))
     assert back["key"] == cfd_key(setup) and back["refused"] is None
@@ -66,19 +66,26 @@ def test_fan_type_setting(tmp_path):
 
 
 def test_cell_limit_coarsens_then_refuses(tmp_path):
-    parts, roles, setup, noz = project()
+    parts, roles, setup, noz = project(cfd_mesh="blocks")
     _, rep = job.write_setup(str(tmp_path), parts, roles, setup, noz)
     n = rep["solve_cells"]
-    parts, roles, setup, noz = project(cfd_max_cells=n // 2)
+    parts, roles, setup, noz = project(cfd_mesh="blocks", cfd_max_cells=n // 2)
     _, rep2 = job.write_setup(str(tmp_path), parts, roles, setup, noz)
     assert rep2["solve_cell_mm"] > 0.5 and rep2["solve_cells"] <= n // 2 and rep2["refused"] is None
     assert any("cells instead" in x for x in rep2["notes"])
-    parts, roles, setup, noz = project(cfd_max_cells=n // 50)
+    parts, roles, setup, noz = project(cfd_mesh="blocks", cfd_max_cells=n // 50)
     _, rep3 = job.write_setup(str(tmp_path), parts, roles, setup, noz)
     assert rep3["refused"] and "too coarse" in rep3["refused"]
     with pytest.raises(job.Refused if find_openfoam() is not None else RuntimeError):
         job.solve(str(tmp_path), parts, roles, setup, noz)
 
+
+
+def test_fitted_mesh_is_not_coarsened(tmp_path):
+    parts, roles, setup, noz = project(cfd_max_cells=1000)
+    _, rep = job.write_setup(str(tmp_path), parts, roles, setup, noz)
+    assert rep["mesh"] == "fitted" and rep["refused"] is None and rep["solve_cell_mm"] == 0.25
+    assert not any("cells instead" in x for x in rep["notes"])
 
 def _solved(dp_coef=2e8):
     """Three solves of a duct with dp = c Q^2, the metrics growing linearly with flow."""

@@ -118,7 +118,12 @@ def prepare(parts, roles, setup: dict, nozzle_cad, progress=lambda m: None):
     cap = int(min(float(p["cfd_max_cells"]), _mem_available() * 0.6 / CELL_BYTES))
     cells = int(dom.fluid.sum())
     refused = None
-    if cells > cap and dom.duct.any():
+    fitted = p["cfd_mesh"] != "blocks"
+    if fitted:
+        # the fitted mesh is fine only where the air runs: about a quarter of the 0.5 mm voxel count on the
+        # toolheads tried (Xol: 407 000 against 1.6 million). The voxels here only find the duct.
+        cells = int(0.25 * cells * (h / 0.5) ** 3)
+    elif cells > cap and dom.duct.any():
         h2 = h * (cells / cap) ** (1 / 3)
         h2 = round(float(np.ceil(h2 / 0.05 - 1e-9) * 0.05), 3)
         if h2 > min(2 * h, 1.0):
@@ -145,10 +150,11 @@ def prepare(parts, roles, setup: dict, nozzle_cad, progress=lambda m: None):
     types = fan_types_from_report({"fans": [{"type_auto": fan_type(q)} for q in dom.ports]}, p)
     iters = int(p["cfd_iterations"])
     cores = cores_for(cells)
-    est = cells * iters * (len(FRACTIONS) + 1) * CELL_ITER_S / cores
+    est = cells * iters * (len(FRACTIONS) + 1) * CELL_ITER_S / cores + (cells * 6e-4 if fitted else 0)   # + meshing
     from .foam import find_openfoam
     rc = find_openfoam()
-    extra = {"key": cfd_key(setup), "solve_cells": cells, "solve_cell_mm": dom.grid.h, "box_corners": _corners(dom),
+    extra = {"key": cfd_key(setup), "solve_cells": cells, "solve_cell_mm": 0.25 if fitted else dom.grid.h,
+             "mesh": "fitted" if fitted else "blocks", "box_corners": _corners(dom),
              "cell_limit": cap, "cores": cores, "estimate_s": round(est), "iterations": iters,
              "flows_fraction": list(FRACTIONS), "openfoam": rc is not None, "refused": refused,
              "found": {"duct_cm3": found.report()["duct_cm3"], "outlets": len(found.outlets)},
