@@ -20,10 +20,13 @@ LEAD_ANGLE = math.radians(5 + 13 / 60) if STARTS == 2 else math.radians(2 + 36 /
 CD = (PITCH_D + WORM_PD) / 2          # 14.75 worm to gear
 MOTOR_D, MOTOR_L = 36.0, 20.2
 
-# Placeholders until measured on the real gears / motor
-HOB_D, HOB_W = 18.0, 6.0   # hobbed section, centred on the filament (y = 0)
-TEETH_W = 4.0              # toothed section, next to the hob
-TEETH_X = -(HOB_W / 2 + TEETH_W / 2)   # teeth and worm on the right seen from the front, as on the Lowboi
+# HGX-Lite gear, measured from the Tsunami extruder CAD: a metal hob ring pinned to a POM spur gear
+HOB_D, HOB_W = 18.0, 3.6   # hobbed ring, centred on the filament (x = 0)
+TEETH_W = 5.0              # POM teeth: OD 19.5, root 17.25, straight cut
+TEETH_GAP = 0.2            # between hob ring and teeth
+TEETH_X = -(HOB_W / 2 + TEETH_GAP + TEETH_W / 2)   # -4.5; teeth and worm on the right seen from the front, as on the Lowboi
+
+# Placeholders until measured on the real motor
 WORM_LEN = 12.0            # cut down as on the Lowboi
 SHAFT_PAST_MESH = 3.0      # motor shaft tip below the mesh point
 FACE_CLEAR = 0.55          # motor face above the gear teeth
@@ -45,9 +48,9 @@ with sc.session() as d:
     for name, y in (("Gear_driven", ya), ("Gear_idler", yb)):
         c.solid.cylinder(diameter=HOB_D, height=HOB_W, base=[-HOB_W / 2, y, 0], axis="X",
                          operation="new", body_name=name, name=name + "_hob")
-        c.solid.cylinder(diameter=PITCH_D + 2 * M, height=TEETH_W, base=[-HOB_W / 2 - TEETH_W, y, 0],
+        c.solid.cylinder(diameter=PITCH_D + 2 * M, height=TEETH_W, base=[TEETH_X - TEETH_W / 2, y, 0],
                          axis="X", operation="join", targets=[name], name=name + "_teeth")
-        c.solid.cylinder(diameter=3, height=16, base=[-10, y, 0], axis="X",
+        c.solid.cylinder(diameter=3, height=16, base=[TEETH_X - TEETH_W / 2 - 3.7, y, 0], axis="X",
                          operation="new", body_name=name + "_shaft", name=name + "_shaft")
     c.solid.cylinder(diameter=1.75, height=70, base=[0, 0, -30], axis="Z",
                      operation="new", body_name="Filament", name="Filament")
