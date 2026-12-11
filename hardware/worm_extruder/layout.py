@@ -1,0 +1,78 @@
+"""Drivetrain layout for an HGX/LGX-Lite worm extruder: envelopes only, no housing.
+
+Gear shafts run along Y, filament runs down -Z at x = 0, y = 0.
+Run: python layout.py   -> layout.sc, layout_*.png
+"""
+import math
+import pathlib
+import solidcraft as sc
+
+OUT = pathlib.Path(__file__).resolve().parent
+
+# Known (KHK catalogue, klipper configs, shaft spacing in Hummingbird / RHGX CAD)
+M = 0.5                    # module
+Z_GEAR = 37                # teeth on each drive gear
+PITCH_D = M * Z_GEAR       # 18.5, also the gear centre distance
+WORM_PD, WORM_OD, WORM_BORE = 11.0, 12.0, 5.0
+STARTS = 2
+LEAD_ANGLE = math.radians(5 + 13 / 60) if STARTS == 2 else math.radians(2 + 36 / 60)
+CD = (PITCH_D + WORM_PD) / 2          # 14.75 worm to gear
+MOTOR_D, MOTOR_L = 36.0, 20.2
+
+# Placeholders until measured on the real gears / motor
+HOB_D, HOB_W = 18.0, 6.0   # hobbed section, centred on the filament (y = 0)
+TEETH_W = 4.0              # toothed section, next to the hob
+TEETH_Y = HOB_W / 2 + TEETH_W / 2
+WORM_LEN = 12.0            # cut down as on the Lowboi
+SHAFT_PAST_MESH = 3.0      # motor shaft tip below the mesh point
+FACE_CLEAR = 0.55          # motor face above the gear teeth
+
+xa, xb = -PITCH_D / 2, PITCH_D / 2     # driven gear, idler gear
+xw = xa - CD                           # worm axis
+t = LEAD_ANGLE
+axis = [0.0, math.sin(t), math.cos(t)]  # tilt direction still to be checked against the worm's hand
+
+
+def on_axis(s):
+    """Point at distance s up the worm axis from the mesh point."""
+    return [xw, TEETH_Y + s * axis[1], s * axis[2]]
+
+
+face = (PITCH_D / 2 + M + FACE_CLEAR) / math.cos(t)   # motor mounting face
+with sc.session() as d:
+    c = d.cmd
+    for name, x in (("Gear_driven", xa), ("Gear_idler", xb)):
+        c.solid.cylinder(diameter=HOB_D, height=HOB_W, base=[x, -HOB_W / 2, 0], axis="Y",
+                         operation="new", body_name=name, name=name + "_hob")
+        c.solid.cylinder(diameter=PITCH_D + 2 * M, height=TEETH_W, base=[x, HOB_W / 2, 0],
+                         axis="Y", operation="join", targets=[name], name=name + "_teeth")
+        c.solid.cylinder(diameter=3, height=16, base=[x, -6, 0], axis="Y",
+                         operation="new", body_name=name + "_shaft", name=name + "_shaft")
+    c.solid.cylinder(diameter=1.75, height=70, base=[0, 0, -30], axis="Z",
+                     operation="new", body_name="Filament", name="Filament")
+    c.solid.cylinder(diameter=WORM_OD, height=WORM_LEN, base=on_axis(face - 1.3 - WORM_LEN),
+                     axis=axis, operation="new", body_name="Worm", name="Worm")
+    c.solid.cylinder(diameter=WORM_BORE, height=face + SHAFT_PAST_MESH,
+                     base=on_axis(-SHAFT_PAST_MESH), axis=axis,
+                     operation="new", body_name="Motor_shaft", name="Motor_shaft")
+    c.solid.cylinder(diameter=MOTOR_D, height=MOTOR_L, base=on_axis(face), axis=axis,
+                     operation="new", body_name="Motor", name="Motor")
+    for body, col in (("Gear_driven", "#c9a227"), ("Gear_idler", "#c9a227"),
+                      ("Gear_driven_shaft", "#9aa0a6"), ("Gear_idler_shaft", "#9aa0a6"),
+                      ("Filament", "#d6336c"), ("Worm", "#4a4f57"),
+                      ("Motor_shaft", "#9aa0a6"), ("Motor", "#2b2f36")):
+        c.appearance.assign(bodies=[body], color=col)
+
+    m = d.measure(summary=True)
+    lo = [min(b["bbox"]["min"][i] for b in m["bodies"] if b["name"] != "Filament") for i in range(3)]
+    hi = [max(b["bbox"]["max"][i] for b in m["bodies"] if b["name"] != "Filament") for i in range(3)]
+    print("centre distance worm-gear %.2f, worm axis x %.2f, tilt %.2f deg" % (CD, xw, math.degrees(t)))
+    print("motor face %.2f above gear axis, shaft needed from face %.2f" % (face, face + SHAFT_PAST_MESH))
+    print("envelope X %.1f..%.1f  Y %.1f..%.1f  Z %.1f..%.1f  size %s" % (
+        lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], [round(hi[i] - lo[i], 1) for i in range(3)]))
+    print("motor edge to filament: %.2f mm" % (-(xw + MOTOR_D / 2) - 0.875))
+    for i in c.inspect.interference()["interferences"]:
+        print("overlap %s / %s: %.1f mm3" % (i["a"], i["b"], i["volume_mm3"]))
+    c.file.save_as(path=str(OUT / "layout.sc"))
+    for v in ("iso", "front", "top", "left"):
+        d.screenshot(view=v, path=str(OUT / f"layout_{v}.png"), grid=False, width=800, height=560)
