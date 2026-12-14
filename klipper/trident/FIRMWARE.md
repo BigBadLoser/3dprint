@@ -35,7 +35,8 @@ USB, not on CAN.
 
 ## Pin notes, SB2040 V1 (from Mellow's V1 schematic)
 - gpio24 = status LED, gpio25 = ENDSTOP_2 (Mellow's pin table and sample config disagree; the schematic wins)
-- No MAX31865 on the V1: a PT100 only gets the plain thermistor input with a 2200 Ω pullup
+- No MAX31865 on the V1. The hotend's PT1000 uses the plain thermistor input (gpio27); the pullup is
+  built from 1 kΩ/1 kΩ/2.7 kΩ precision resistors selected by jumpers JP2/JP4 (config: `pullup_resistor: 1000`).
 - **Hardware fix:** the V1's 5 V buck (TPS5430, U3) shipped with a 1N4007 (marked "A7") as its catch
   diode D2: the A7 whose stripe end connects to U3 pin 8 (PH) and the inductor. It runs hot and
   makes the 5 V/3.3 V/ADC reference noisy (heater "thermal runaway" errors, hot TMC2209).
