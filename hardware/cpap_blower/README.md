@@ -57,8 +57,27 @@ half-cycle and C_bot on the other.
 - Reusing the 2 × 33 µF caps in series would give about 3.3× the stock
   ripple. Don't do that.
 - **Use 2 × 220 µF 250 V, 105 °C, low-ESR** (around 18 × 35 mm), or
-  2 × 150 µF 250 V at minimum. Check the ripple-current rating against the
-  motor power.
+  2 × 150 µF 250 V at minimum.
+
+### Sized for this motor
+
+Motor label: BLDC, 310 V DC rated, 200–240 V AC drive, 90 W / 0.29 A no-load,
+110 krpm. Size for about 150 W worst case, which is a bus current of
+150 / 320 ≈ 0.47 A.
+
+| Caps | Ripple at 60 Hz (p-p) |
+|------|-----------------------|
+| stock: 66 µF bridge, 220 V, 50 Hz | ≈ 73 V |
+| 2 × 33 µF doubler (reused caps) | ≈ 240 V, unusable |
+| 2 × 150 µF doubler | ≈ 52 V |
+| **2 × 220 µF doubler** | **≈ 35 V** |
+
+- **Ripple current:** each cap carries roughly 1.1 A RMS, assuming the charge
+  pulses fill about 15 % of each cycle. Pick a cap rated at least **1.3 A at
+  120 Hz**. A 60 Hz rating is about 0.8× the 120 Hz figure, so check the
+  datasheet's frequency multiplier.
+- **Line current:** about 1.7 A RMS from 120 V at 150 W, because the charge
+  pulses are short. Fuse it with **3.15 A slow-blow**.
 
 ## Wiring without cutting traces
 
@@ -75,8 +94,8 @@ modification:
    joint with heat-shrink.
 5. Leave the other two holes empty. Glue or strap the caps; they are larger
    than the stock ones.
-6. Add an inline **2 A slow-blow fuse** on the line wire if the board has no
-   fuse.
+6. Add an inline **3.15 A slow-blow fuse** on the line wire if the board has
+   no fuse.
 
 ## Bring-up
 
@@ -95,6 +114,5 @@ on the mains side.
 
 ## Open items
 
-- Motor power rating, to check cap ripple current.
 - Which D2 `~` pin is line and which is neutral, and whether the board has a
   fuse.
