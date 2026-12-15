@@ -23,6 +23,9 @@ converting it to run from 120 V / 60 Hz.
 
 ## Why a doubler
 
+**Tested:** run stock on 120 V, the board errors out (presumably undervoltage
+lockout), so a doubler is required.
+
 On 120 V a bridge gives about 170 V on the bus, roughly half of what the
 controller expects, so the motor runs slow or the MCU trips undervoltage. A
 full-wave voltage doubler gives 2 × 170 ≈ 340 V, the same as a 240 V supply.
