@@ -121,15 +121,15 @@ on the mains side.
 
 The spare 12/24 V "S-series" PSU (board SY-008) already has a fuse (6.3 A),
 an NTC for inrush, an EMI filter (common-mode choke and X cap), a KBU808
-bridge, and **two big caps in series with a 115/230 slide switch**. In the
-115 position that switch ties AC to the cap midpoint, which is exactly the
+bridge, and **two big caps in series with a 110/220 slide switch**. In the
+110 position that switch ties AC to the cap midpoint, which is exactly the
 doubler described above.
 
-So set the switch to **115**, and the PSU's primary bus gives about 320–340 V
+So set the switch to **110**, and the PSU's primary bus gives about 320–340 V
 DC from 120 V. That bus feeds the blower board directly:
 
 ```
- 120 V L/N ──► PSU (fuse, NTC, EMI, KBU808, 2 × big caps, switch = 115)
+ 120 V L/N ──► PSU (fuse, NTC, EMI, KBU808, 2 × big caps, switch = 110)
                    │ bus +  (KBU808 +)          │ bus −  (KBU808 −)
                    ▼                            ▼
             blower board + pad              blower board − pad
@@ -150,11 +150,11 @@ DC from 120 V. That bus feeds the blower board directly:
   above 400 V; a normal 250 VAC fuse can't safely interrupt 320 V DC.
 - The caps store about 35 J at 330 V. Before touching anything, check with a
   meter that both have bled down.
-- **Never plug the PSU into 230 V with the switch on 115.**
+- US residential 120 V only, so the switch stays on 110 permanently. Tape it there.
 
 ### Checks before connecting the blower
 
-1. Unplugged and discharged: with the switch on 115, an AC input terminal
+1. Unplugged and discharged: with the switch on 110, an AC input terminal
    should beep through to the cap midpoint.
 2. PSU alone on 120 V: the cap string should read about 320–340 V, with
    about half across each cap. The 12/24 V output should come up.
