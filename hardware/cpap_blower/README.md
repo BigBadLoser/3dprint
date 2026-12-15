@@ -116,3 +116,46 @@ on the mains side.
 
 - Which D2 `~` pin is line and which is neutral, and whether the board has a
   fuse.
+
+## Option B: use a spare S-series PSU (SY-008) as the doubler (preferred)
+
+The spare 12/24 V "S-series" PSU (board SY-008) already has a fuse (6.3 A),
+an NTC for inrush, an EMI filter (common-mode choke and X cap), a KBU808
+bridge, and **two big caps in series with a 115/230 slide switch**. In the
+115 position that switch ties AC to the cap midpoint, which is exactly the
+doubler described above.
+
+So set the switch to **115**, and the PSU's primary bus gives about 320–340 V
+DC from 120 V. That bus feeds the blower board directly:
+
+```
+ 120 V L/N ──► PSU (fuse, NTC, EMI, KBU808, 2 × big caps, switch = 115)
+                   │ bus +  (KBU808 +)          │ bus −  (KBU808 −)
+                   ▼                            ▼
+            blower board + pad              blower board − pad
+            (stock 33 µF caps stay)
+
+ 120 V L/N ──► blower D2 ~ ~ as before, for the zero-cross / mains-sense
+               circuit. Harmless: those diodes just parallel the PSU's bridge
+               diodes, and order doesn't matter.
+```
+
+- The blower board stays stock: no cap swap and no bridge wire.
+- Ripple with 2 × 680 µF is about 12 V p-p, far better than stock.
+- The PSU's own converter can stay connected. It idles at a few watts, and
+  its isolated 12/24 V output is free to use.
+- Tap the bus at the KBU808 + and − pins or at the outer legs of the cap
+  string. Use 600 V-insulated 18 AWG wire and keep the run short.
+- Keep the PSU's 6.3 A fuse. A fuse on the DC side would need a DC rating
+  above 400 V; a normal 250 VAC fuse can't safely interrupt 320 V DC.
+- The caps store about 35 J at 330 V. Before touching anything, check with a
+  meter that both have bled down.
+- **Never plug the PSU into 230 V with the switch on 115.**
+
+### Checks before connecting the blower
+
+1. Unplugged and discharged: with the switch on 115, an AC input terminal
+   should beep through to the cap midpoint.
+2. PSU alone on 120 V: the cap string should read about 320–340 V, with
+   about half across each cap. The 12/24 V output should come up.
+3. Connect the blower and use a dim-bulb tester for the first run.
