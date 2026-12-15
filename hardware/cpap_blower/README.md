@@ -114,8 +114,8 @@ on the mains side.
 
 ## Open items
 
-- Which D2 `~` pin is line and which is neutral, and whether the board has a
-  fuse.
+- Cap-swap route only: which D2 `~` pin is neutral. Option B doesn't need it.
+- Printer control: opto-isolated speed or on/off interface.
 
 ## Option B: use a spare S-series PSU (SY-008) as the doubler (preferred)
 
@@ -141,7 +141,8 @@ DC from 120 V. That bus feeds the blower board directly:
 ```
 
 - The blower board stays stock: no cap swap and no bridge wire.
-- Ripple with 2 × 680 µF is about 12 V p-p, far better than stock.
+- Caps confirmed **2 × 680 µF 250 V**: about 170 V each (187 V at high
+  line), so the margin is fine. Ripple is about 12 V p-p, far better than stock.
 - The PSU's own converter can stay connected. It idles at a few watts, and
   its isolated 12/24 V output is free to use.
 - Tap the bus at the KBU808 + and − pins or at the outer legs of the cap
