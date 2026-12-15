@@ -112,12 +112,38 @@ Do not wire J5, `COOL` or the button pads to the printer controller directly.
 Any control signal has to go through an optocoupler, or through a relay or SSR
 on the mains side.
 
+## Chosen build: cap-swap doubler, parts pulled from the spare PSU
+
+The PSU is too bulky to use whole, so the on-board doubler above is the
+build. Parts come from the SY-008 PSU:
+
+| Pull | Use |
+|------|-----|
+| 2 × 680 µF 250 V caps | C_top and C_bot. Ripple is about 12 V p-p, and these caps handle ripple current easily. Mount them off-board on short leads, glued or strapped. |
+| NTC (black disc next to the fuse) | In series with the line wire, ahead of the board. It limits the inrush into 1360 µF and eases peak current through D2. Read its marking (e.g. 5D-9). |
+| Fuse 6.3 A | Too large. Use an inline **T3.15A** slow-blow holder on the line wire. |
+
+The 110/220 switch, KBU808, EMI choke and X cap aren't needed.
+
+If the 680 µF caps are too big for the housing (often about 25–30 mm across),
+2 × 220 µF 250 V (about 18 × 35 mm) still gives about 35 V p-p.
+
+### Which `~` pin gets the bridge wire
+
+Either D2 `~` pin works electrically. Tie the midpoint to whichever pin the
+**neutral** input wire reaches, so the board sits at a steady ±170 V DC from
+earth instead of swinging at 60 Hz. With the board unpowered, beep each
+incoming mains wire pad to the D2 `~` pins to find it. Use a polarized or
+3-prong cord so neutral is always the same wire, and put the fuse and NTC on
+the line side.
+
 ## Open items
 
-- Cap-swap route only: which D2 `~` pin is neutral. Option B doesn't need it.
+- Continuity check: which input wire pad reaches which D2 `~` pin.
+- NTC marking.
 - Printer control: opto-isolated speed or on/off interface.
 
-## Option B: use a spare S-series PSU (SY-008) as the doubler (preferred)
+## Option B: use a spare S-series PSU (SY-008) as the doubler (rejected: too bulky)
 
 The spare 12/24 V "S-series" PSU (board SY-008) already has a fuse (6.3 A),
 an NTC for inrush, an EMI filter (common-mode choke and X cap), a KBU808
