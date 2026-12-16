@@ -23,8 +23,11 @@ USB, not on CAN.
 
 ## Mellow FLY-SB2040 V1 (toolhead), `~/klipper/config.sb2040`
 - RP2040, **No bootloader** (no Katapult: it has no reset button)
-- **Flash chip: GENERIC_03H with CLKDIV 4.** With W25Q080/CLKDIV 2 (Mellow's documented
+- **Flash chip: GENERIC_03H with CLKDIV 8.** With W25Q080/CLKDIV 2 (Mellow's documented
   setting) it boots after flashing but not from a cold power-up, Katapult included.
+  CLKDIV 4 was better but still failed some cold power-ups (Dec 2026); CLKDIV 8 boots
+  every time. Symptom when it's wrong: connects right after flashing, not after the PSU
+  has been off.
 - Communication: CAN bus, RX gpio **4**, TX gpio **5** (silkscreen and schematic agree), **500000**
 - GPIO pins to set at startup: none needed (gpio24 is only the status LED)
 - Update: power off, hold BOOT while switching the PSU on (USB connected to the Pi), then
